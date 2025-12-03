@@ -5,22 +5,17 @@ import { configVariable } from "hardhat/config";
 import hardhatViem from "@nomicfoundation/hardhat-viem";
 import "@nomicfoundation/hardhat-viem";
 import "@nomicfoundation/hardhat-toolbox-viem";
+
 const config: HardhatUserConfig = {
-  plugins:[hardhatViem,hardhatToolboxViemPlugin],
+  plugins: [hardhatToolboxViemPlugin, hardhatViem],
   solidity: {
-    profiles: {
-      default: {
-        version: "0.8.28",
+    version: "0.8.28",
+    settings: {
+      optimizer: {
+        enabled: true,
+        runs: 200,
       },
-      production: {
-        version: "0.8.28",
-        settings: {
-          optimizer: {
-            enabled: true,
-            runs: 200,
-          },
-        },
-      },
+      viaIR: true,
     },
   },
   networks: {
@@ -35,7 +30,7 @@ const config: HardhatUserConfig = {
     localhost: {
       type: "http",
       url: "http://127.0.0.1:8545",
-    },
+      },
     sepolia: {
       type: "http",
       chainType: "l1",
@@ -45,4 +40,6 @@ const config: HardhatUserConfig = {
   },
 };
 
+
 export default config;
+

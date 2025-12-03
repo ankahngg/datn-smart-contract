@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 contract Bank {
-    // Lưu tỉ lệ chuyển đổi giữa UST và ETH
-    uint public UST_TO_ETH_RATE = 1000; // 1 ETH = 1000 UST
+    // Lưu tỉ lệ chuyển đổi giữa USDC và ETH
+    uint public USDC_TO_ETH_RATE = 1000; // 1 ETH = 1000 USDC
 
     // Lưu tỉ lệ loan với giá trị tài sản thế chấp tối đa
     uint public MAX_LOAN_TO_COLLATERAL = 70; // 70%
@@ -11,16 +13,16 @@ contract Bank {
     // Lưu ngưỡng thanh lý
     uint public LIQUIDATION_THRESHOLD = 85; // 90%
 
-
-
     // Lưu tỉ lệ chiết khấu khi thanh lý thế chấp
     uint public LIQUIDATION_DISCOUNT_RATE = 8; // 10%
 
     // Lưu tỉ lệ chiết khấu khi trả sớm
     uint public PREPAY_DISCOUNT_RATE = 20; // 20%
 
-    // Lưu trữ số dư UST (Coin tự phát hành) của mỗi người dùng
-    mapping(address => uint) public balancesUST;
+    IERC20 public usdcToken;
+
+    // Lưu trữ số dư USDC (Coin tự phát hành) của mỗi người dùng
+    mapping(address => uint) public balancesUSDC;
 
     // Lưu trữ số dư ETH (Sử dụng làm thế chấp) của mỗi người dùng
     mapping(address => uint) public balancesETH;
@@ -28,6 +30,7 @@ contract Bank {
     address public owner;
     constructor() {
         owner = msg.sender;
+        usdcToken = IERC20(address(0x5FbDB2315678afecb367f032d93F642f64180aa3)); // Địa chỉ hợp đồng USDC trên mạng chính Ethereum
         loanApplications.push(); // Đẩy một phần tử rỗng để tránh id = 0
         loans.push(); // Đẩy một phần tử rỗng để tránh id = 0
     }
@@ -43,19 +46,22 @@ contract Bank {
     Loan[] public loans;
     mapping(uint => uint) public loansIndexMap; // map từ id khoản vay đến index trong mảng loans
 
-    function depositUST() external payable {
-        balancesUST[msg.sender] += msg.value;
+    function depositUSDC(uint amount) external  {
+        // User phải approve trước khi gọi hàm này
+        require(usdcToken.transferFrom(msg.sender, address(this), amount), "Transfer failed");
+        balancesUSDC[msg.sender] += amount;
     }
+    function withdrawUSDC(uint amount) external {
+        require(balancesUSDC[msg.sender] >= amount, "Not enough balance");
+        balancesUSDC[msg.sender] -= amount;
+        require(usdcToken.transfer(msg.sender, amount), "Transfer failed");
+    }
+
+    event DepositEther(address indexed user, uint amount);
 
     function depositEther() external payable {
         balancesETH[msg.sender] += msg.value;
-    }
-
-    function withdrawUST(uint amount) external {
-        require(balancesUST[msg.sender] >= amount, "Not enough balance");
-        balancesUST[msg.sender] -= amount;
-        // Chuyển UST (giả lập bằng ETH trong hợp đồng này) trở lại người dùng
-        payable(msg.sender).transfer(amount);
+        emit DepositEther(msg.sender, msg.value);
     }
 
     function withdrawEther(uint amount) external {
@@ -65,8 +71,12 @@ contract Bank {
         payable(msg.sender).transfer(amount);
     }
 
-    function getBalance() external view returns (uint) {
-        return balances[msg.sender];
+    function getBalanceUSDC() external view returns (uint) {
+        return balancesUSDC[msg.sender];
+    }
+
+    function getBalanceETH() external view returns (uint) {
+        return balancesETH[msg.sender];
     }
 
 
@@ -77,7 +87,7 @@ contract Bank {
 
     // Loan Application Structure
     struct LoanApplication {
-        unit id;
+        uint id;
         address borrower_public_key;
         uint duration_in_months;
         uint interest_rate_per_month;
@@ -99,24 +109,30 @@ contract Bank {
         string other_data;
         uint last_payment_timestamp;
         uint credit_left;
+
+        bool is_liquidated;
+        uint total_debt_left;
     }
 
     uint public application_counter = 0;
 
     uint public loan_counter = 0;
 
-    function createLoanApplication(uint duration, uint interest_rate_per_month, uint credit_amount, uint eth_collateral_amount) {
+    function createLoanApplication(uint duration, uint interest_rate_per_month, uint credit_amount, uint eth_collateral_amount) public {
         // kiểm tra duration ít nhất là 3 tháng
         require(duration >= 3, "Duration must be at least 3 months");
 
         // kiểm tra interest_rate > 0
-        require(interest_rate > 0, "Interest rate must be greater than 0");
+        require(interest_rate_per_month > 0, "Interest rate must be greater than 0");
+
+        // kiểm tra interest_rate < 10%
+        require(interest_rate_per_month <= 5, "Interest rate must be less than or equal to 5%");
 
         // kiểm tra credit_amount lớn hơn 0
         require(credit_amount > 0, "Credit amount must be greater than 0");
 
         // kiểm tra credit_amount không vượt quá tỉ lệ LTV
-        uint max_credit_amount = eth_collateral_amount * UST_TO_ETH_RATE * MAX_LOAN_TO_COLLATERAL / 100;
+        uint max_credit_amount = eth_collateral_amount * USDC_TO_ETH_RATE * MAX_LOAN_TO_COLLATERAL / 100;
         require(credit_amount <= max_credit_amount, "Credit amount exceeds max");
         
         // Tạo đơn vay
@@ -127,27 +143,23 @@ contract Bank {
         application.interest_rate_per_month = interest_rate_per_month;
         application.credit_amount = credit_amount;
         application.eth_collateral_amount = eth_collateral_amount;
-        application.isOpen = true;
         loanApplications.push(application);
-        loanApplicationsMap[application.id] = loanApplications.length - 1;
+        loanApplicationsIndexMap[application.id] = loanApplications.length - 1;
 
         // Trừ số dư ETH thế chấp
         balancesETH[msg.sender] -= eth_collateral_amount;
 
-        // trừ chi phí tạo đơn vay (giả sử là 1 UST)
-        balancesUST[msg.sender] -= 1; 
-        balancesUST[owner] += 1;
+        // trừ chi phí tạo đơn vay (giả sử là 1 USDC)
+        balancesUSDC[msg.sender] -= 1; 
+        balancesUSDC[owner] += 1;
     }
 
     function cancelLoanApplication(uint application_id) public {
         // Kiểm tra application_index hợp lệ
-        require(application_index < loanApplications.length, "Invalid application index");
-
         uint application_index = loanApplicationsIndexMap[application_id];
-        LoanApplication memory application = loanApplications[application_index];
+        require(application_index != 0, "Invalid application id");
 
-        // Kiểm tra đơn vay còn mở
-        require(application.isOpen == true, "Application is already closed");
+        LoanApplication memory application = loanApplications[application_index];
 
         // Kiểm tra người hủy là borrower
         require(application.borrower_public_key == msg.sender, "Only borrower can cancel the application");
@@ -196,10 +208,10 @@ contract Bank {
         return interest;
     }
 
-    function doTransferUST(address from, address to, uint amount) internal {
-        require(balancesUST[from] >= amount, "Insufficient UST balance for transfer");
-        balancesUST[from] -= amount;
-        balancesUST[to] += amount;
+    function doTransferUSDC(address from, address to, uint amount) internal {
+        require(balancesUSDC[from] >= amount, "Insufficient USDC balance for transfer");
+        balancesUSDC[from] -= amount;
+        balancesUSDC[to] += amount;
     }
 
 
@@ -213,8 +225,8 @@ contract Bank {
         // Kiểm tra người apply không phải là borrower
         require(application.borrower_public_key != msg.sender, "Borrower cannot apply to own application");
 
-        // Kiểm tra lender có đủ số dư UST để cho vay
-        require(balancesUST[msg.sender] >= application.credit_amount, "Insufficient UST balance to fund the loan");
+        // Kiểm tra lender có đủ số dư USDC để cho vay
+        require(balancesUSDC[msg.sender] >= application.credit_amount, "Insufficient USDC balance to fund the loan");
 
         // Tạo khoản vay
         Loan memory newLoan = Loan({
@@ -229,7 +241,9 @@ contract Bank {
             eth_collateral_amount: application.eth_collateral_amount,
             other_data: application.other_data,
             last_payment_timestamp: block.timestamp,
-            credit_left: application.credit_amount
+            credit_left: application.credit_amount,
+            is_liquidated: false,
+            total_debt_left: 0
         });
 
         // Ghi nhận khoản vay 
@@ -237,11 +251,11 @@ contract Bank {
         loansIndexMap[newLoan.id] = loans.length - 1;
 
         // Chuyển tiền từ lender đến borrower
-        doTransferUST(msg.sender, application.borrower_public_key, application.credit_amount);
+        doTransferUSDC(msg.sender, application.borrower_public_key, application.credit_amount);
 
-        // Trừ chi phí apply đơn vay (giả sử là 1 UST)
-        balancesUST[msg.sender] -= 1;
-        balancesUST[owner] += 1;
+        // Trừ chi phí apply đơn vay (giả sử là 1 USDC)
+        balancesUSDC[msg.sender] -= 1;
+        balancesUSDC[owner] += 1;
 
         // Xóa đơn vay khỏi danh sách
         deleteLoanApplication(application_id, application_index);
@@ -255,22 +269,25 @@ contract Bank {
         // Lấy khoản vay của borrower
         Loan memory loan = loans[loan_index];
 
+        // Kiểm tra loan chưa bị thanh lý
+        require(loan.is_liquidated == false, "Loan has been liquidated");
+
         // Kiểm tra người trả nợ là borrower
         require(loan.borrower_public_key == msg.sender, "Only borrower can pay the loan");
 
-        // Kiểm tra có đủ số dư UST để trả nợ
-        require(balancesUST[msg.sender] >= amount, "You do not have Insufficient UST balance to pay the loan");
+        // Kiểm tra có đủ số dư USDC để trả nợ
+        require(balancesUSDC[msg.sender] >= amount, "You do not have Insufficient USDC balance to pay the loan");
         
         // Kiểm tra thời gian vay chưa kết thúc
-        uint now = block.timestamp;
-        uint time_left = loan.end_timestamp - now;
+        uint current_time = block.timestamp;
+        uint time_left = loan.end_timestamp - current_time;
         require(time_left > 0, "Loan duration has ended");
 
         // Tính gốc ngưỡng hiện tại
-        unit credit_threshold = loan.credit_amount / loan.duration_in_months * (time_left / (30 days) + 1);
+        uint credit_threshold = loan.credit_amount / loan.duration_in_months * (time_left / (30 days) + 1);
 
         // Tính lãi suất ước tính theo giây
-        uint estimate_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, now - loan.last_payment_timestamp);
+        uint estimate_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, current_time - loan.last_payment_timestamp);
 
         // Tính số tiền trả nợ sau khi trừ lãi suất
         uint pay_after_interest = amount - estimate_interest;
@@ -282,10 +299,10 @@ contract Bank {
             loan.credit_left -= pay_after_interest;
 
             // Cập nhật thời gian trả nợ cuối cùng
-            loan.last_payment_timestamp = now;
+            loan.last_payment_timestamp = current_time;
 
-            // Trừ số dư UST của borrower và cộng số dư UST cho lender
-            doTransferUST(msg.sender, loan.lender_public_key, amount);
+            // Trừ số dư USDC của borrower và cộng số dư USDC cho lender
+            doTransferUSDC(msg.sender, loan.lender_public_key, amount);
         } else {
             /// Nếu trả nợ vượt quá gốc ngưỡng thì chỉ chấp nhận trả đến gốc ngưỡng
             uint acceptable_payment = loan.credit_left - credit_threshold + estimate_interest;
@@ -294,10 +311,10 @@ contract Bank {
             loan.credit_left = credit_threshold;
 
             // Cập nhật thời gian trả nợ cuối cùng
-            loan.last_payment_timestamp = now;
+            loan.last_payment_timestamp = current_time;
 
-            // Trừ số dư UST của borrower và cộng số dư UST cho lender
-            doTransferUST(msg.sender, loan.lender_public_key, acceptable_payment);
+            // Trừ số dư USDC của borrower và cộng số dư USDC cho lender
+            doTransferUSDC(msg.sender, loan.lender_public_key, acceptable_payment);
         }
 
         if(loan.credit_left == 0) {
@@ -318,32 +335,74 @@ contract Bank {
         // Lấy khoản vay của borrower
         Loan memory loan = loans[loan_index];
 
-        unit now = block.timestamp;
+         // Kiểm tra loan chưa bị thanh lý
+        require(loan.is_liquidated == false, "Loan has been liquidated");
+
+        // Kiểm tra người trả nợ là borrower
+        require(loan.borrower_public_key == msg.sender, "Only borrower can pay the loan");
 
         // Kiểm tra thời gian vay chưa kết thúc
-        uint time_left = loan.end_timestamp - now;
+        uint current_time = block.timestamp;
+        uint time_left = loan.end_timestamp - current_time;
         require(time_left > 0, "Loan duration has ended");
 
         // Tính gốc ngưỡng hiện tại
-        unit credit_threshold = loan.credit_amount / loan.duration_in_months * (time_left / (30 days) + 1);
+        uint credit_threshold = loan.credit_amount / loan.duration_in_months * (time_left / (30 days) + 1);
 
         // Tính lãi suất ước tính theo giây
-        uint estimate_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, now - loan.last_payment_timestamp);
+        uint estimate_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, current_time - loan.last_payment_timestamp);
 
         // Tính số tiền cần trả để về ngưỡng
         uint amount_to_threshold = (loan.credit_left - credit_threshold) + estimate_interest;
 
-        // Kiểm tra có đủ số dư UST để trả nợ
-        require(balancesUST[msg.sender] >= amount_to_threshold, "You do not have Insufficient UST balance to pay to threshold");    
+        // Kiểm tra có đủ số dư USDC để trả nợ
+        require(balancesUSDC[msg.sender] >= amount_to_threshold, "You do not have Insufficient USDC balance to pay to threshold");    
 
         // Cập nhật số dư nợ còn lại
         loan.credit_left = credit_threshold;
 
         // Cập nhật thời gian trả nợ cuối cùng
-        loan.last_payment_timestamp = now;
+        loan.last_payment_timestamp = current_time;
 
-       // Trừ số dư UST của borrower và cộng số dư UST cho lender
-        doTransferUST(msg.sender, loan.lender_public_key, amount_to_threshold);
+       // Trừ số dư USDC của borrower và cộng số dư USDC cho lender
+        doTransferUSDC(msg.sender, loan.lender_public_key, amount_to_threshold);
+    }
+
+    function calPrepayAmount(Loan memory loan) internal view returns (uint) {
+        // Kiểm tra thời gian vay chưa kết thúc
+        uint current_time = block.timestamp;
+        uint time_left = loan.end_timestamp - current_time;
+        require(time_left > 0, "Loan duration has ended");
+
+        /// STEP1 : Tính số tiền để về gốc ngưỡng
+
+        // Tính gốc ngưỡng hiện tại
+        uint credit_threshold = loan.credit_amount / loan.duration_in_months * (time_left / (30 days) + 1);
+
+        // Tính lãi suất ước tính
+        uint estimate_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, current_time - loan.last_payment_timestamp);
+
+        // Tính số tiền cần trả để về ngưỡng
+        uint amount_to_threshold = (loan.credit_left - credit_threshold) + estimate_interest;
+
+        /// STEP2 : Tính tổng lãi còn lại từ gốc ngưỡng đến hết hạn
+
+        uint totalInterest = 0;
+        // Tính lãi gốc ngưỡng 
+        uint threshold_time_left = (loan.end_timestamp - current_time) % (30 days);
+        totalInterest += calInterest(credit_threshold, loan.interest_rate_per_month, threshold_time_left);
+
+        // Tính lãi các tháng còn lại
+        uint months_left = time_left / (30 days);
+        // Sử dụng công thức tổng lãi của dãy số cộng
+        totalInterest += loan.credit_amount / loan.duration_in_months * loan.interest_rate_per_month * months_left * (months_left + 1) / 2;
+
+        /// STEP3 : Tính tổng số tiền cần trả để tất toán khoản vay
+
+        // Tính tổng số tiền cần trả để tất toán khoản vay
+        uint total_payment = (amount_to_threshold + totalInterest + credit_threshold);
+
+        return total_payment;
     }
 
     function prePayLoan(uint loan_id) public {
@@ -354,49 +413,30 @@ contract Bank {
         // Lấy khoản vay của borrower
         Loan memory loan = loans[loan_index];
 
-        unit now = block.timestamp;
+         // Kiểm tra loan chưa bị thanh lý
+        require(loan.is_liquidated == false, "Loan has been liquidated");
+
+        // Kiểm tra người trả nợ là borrower
+        require(loan.borrower_public_key == msg.sender, "Only borrower can pay the loan");
+
         // Kiểm tra thời gian vay chưa kết thúc
-        uint time_left = loan.end_timestamp - now;
+        uint current_time = block.timestamp;
+        uint time_left = loan.end_timestamp - current_time;
         require(time_left > 0, "Loan duration has ended");
 
-        /// STEP1 : Tính số tiền để về gốc ngưỡng
+        // Tính tổng số tiền cần trả để tất toán khoản vay + giảm trừ chiết khấu trả sớm
+        uint total_payment = calPrepayAmount(loan) * (100 - PREPAY_DISCOUNT_RATE) / 100;
 
-        // Tính gốc ngưỡng hiện tại
-        unit credit_threshold = loan.credit_amount / loan.duration_in_months * (time_left / (30 days) + 1);
-
-        // Tính lãi suất ước tính
-        uint estimate_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, now - loan.last_payment_timestamp);
-
-        // Tính số tiền cần trả để về ngưỡng
-        uint amount_to_threshold = (loan.credit_left - credit_threshold) + estimate_interest;
-
-        /// STEP2 : Tính tổng lãi còn lại từ gốc ngưỡng đến hết hạn
-
-        uint totalInterest = 0;
-        // Tính lãi gốc ngưỡng 
-        uint threshold_time_left = (loan.end_timestamp - now) % (30 days);
-        totalInterest += calInterest(credit_threshold, loan.interest_rate_per_month, threshold_time_left);
-
-        // Tính lãi các tháng còn lại
-        uint months_left = time_left / (30 days);
-        // Sử dụng công thức tổng lãi của dãy số cộng
-        totalInterest += loan.credit_amount / loan.duration_in_months * loan.interest_rate_per_month * months_left * (months_left + 1) / 2;
-
-        /// STEP3 : Tính tổng số tiền cần trả để tất toán khoản vay
-
-        // Tính tổng số tiền cần trả sau khi áp dụng chiết khấu trả sớm
-        uint total_payment = (loan.credit_left + totalInterest) * (100 - PREPAY_DISCOUNT_RATE) / 100;
-
-        // Kiểm tra có đủ số dư UST để trả nợ
-        require(balancesUST[msg.sender] >= total_payment, "You do not have Insufficient UST balance to prepay the loan");
+        // Kiểm tra có đủ số dư USDC để trả nợ
+        require(balancesUSDC[msg.sender] >= total_payment, "You do not have Insufficient USDC balance to prepay the loan");
 
         // Cập nhật số dư nợ còn lại
         loan.credit_left = 0;
         // Cập nhật thời gian trả nợ cuối cùng
         loan.last_payment_timestamp = block.timestamp;
 
-        // Trừ số dư UST của borrower và cộng số dư UST cho lender
-        doTransferUST(msg.sender, loan.lender_public_key, total_payment);
+        // Trừ số dư USDC của borrower và cộng số dư USDC cho lender
+        doTransferUSDC(msg.sender, loan.lender_public_key, total_payment);
         // Trả lại số dư ETH thế chấp
         balancesETH[loan.borrower_public_key] += loan.eth_collateral_amount;
 
@@ -404,10 +444,8 @@ contract Bank {
         deleteLoan(loan.id, loan_index);
     }
 
-    function liquidateLoan(uint loan_id, uint amount) public {
-        // Kiểm tra số dư UST của người thanh lý đủ để thanh lý
-        require(balancesUST[msg.sender] >= amount, "You do not have Insufficient UST balance to liquidate the loan");
 
+    function checkLiquidation(uint loan_id) public view {
         // Lấy index khoản vay từ id và kiểm tra hợp lệ
         uint loan_index = loansIndexMap[loan_id];
         require(loan_index != 0, "Invalid loan id");
@@ -416,172 +454,68 @@ contract Bank {
         Loan memory loan = loans[loan_index];
       
         // Điều kiện thanh lý khoản vay
-        uint now = block.timestamp;
-
         // Có thể thanh lý nếu thời gian vay đã kết thúc mà borrower chưa trả nợ
-        uint time_left = loan.end_timestamp - now;
+        uint current_time = block.timestamp;
+        uint time_left = loan.end_timestamp - current_time;
         if(time_left <= 0 && loan.credit_left > 0) {
-            uint acceptable_amount = loan.credit_left;
-            if(amount > acceptable_amount) {
-                amount = acceptable_amount;
-            }
-
-            // Tính số ETH nhận được sau khi thanh lý với chiết khấu
-            uint eth_received = acceptable_amount * 100 / (UST_TO_ETH_RATE * (100 - LIQUIDATION_DISCOUNT_RATE));
-
-            // Thêm số dư ETH của người thanh lý và trừ số ETH thế chấp của borrower
-            loan.eth_collateral_amount -= eth_received;
-            balancesETH[msg.sender] += eth_received;
-
-            // Truyển số dư UST của người thanh lý cho lender
-            transferUST(msg.sender, loan.lender_public_key, acceptable_amount);
-
-            return;
+            loan.is_liquidated = true;
+            // Tính tổng dư nợ còn lại
+            loan.total_debt_left = calPrepayAmount(loan);
+            return ;
         }
 
         // Có thể thanh lý nếu tỷ lệ dư nợ trên giá trị tài sản thế chấp vượt quá giới hạn thanh lý 
-        uint estimated_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, now - loan.last_payment_timestamp);
-        uint totalDebt = loan.credit_left + estimated_interest;
-        uint loan_to_collateral_ratio = totalDebt * 100 / (loan.eth_collateral_amount * UST_TO_ETH_RATE);
-        require(loan_to_collateral_ratio >= LIQUIDATION_THRESHOLD, "Loan to collateral ratio is below liquidation threshold");
-           
-        // Tính số tiền để tỉ lệ LTV về dưới ngưỡng thanh lý
-        uint amount_to_liquidate = calAmountToLiquidate(loan.eth_collateral_amount, totalDebt, LIQUIDATION_DISCOUNT_RATE, LIQUIDATION_THRESHOLD);
+        uint total_payment = calPrepayAmount(loan);
+        uint collateral_value_in_USDC = loan.eth_collateral_amount * USDC_TO_ETH_RATE;
+        uint debt_to_collateral_ratio = total_payment * 100 / collateral_value_in_USDC;
+        if(debt_to_collateral_ratio >= LIQUIDATION_THRESHOLD) {
+            loan.is_liquidated = true;
+            // Tính tổng dư nợ còn lại
+            loan.total_debt_left = total_payment;
+            return ;
+        }
+    }
 
-        // Xác định số tiền thanh lý chấp nhận được (không vượt quá số tiền cần thanh lý)
+    function liquidateLoan(uint loan_id, uint amount) public {
+        // Kiểm tra số dư USDC của liquidator đủ để thanh lý
+        require(balancesUSDC[msg.sender] >= amount, "Insufficient USDC balance to liquidate the loan");
+
+        // Lấy index khoản vay từ id và kiểm tra hợp lệ
+        uint loan_index = loansIndexMap[loan_id];
+        require(loan_index != 0, "Invalid loan id");
+       
+        // Lấy khoản vay của borrower
+        Loan memory loan = loans[loan_index];
+
+        // Kiểm tra khoản vay đã bị thanh lý
+        require(loan.is_liquidated == true, "Loan is not eligible for liquidation");
+
         uint acceptable_amount = amount;
-        if(amount > amount_to_liquidate) acceptable_amount = amount_to_liquidate;
+        if(acceptable_amount > loan.total_debt_left) {
+            acceptable_amount = loan.total_debt_left;
+        }
 
-        // Tính số ETH nhận được sau khi thanh lý với chiết khấu
-        uint eth_received = acceptable_amount * 100 / (UST_TO_ETH_RATE * (100 - LIQUIDATION_DISCOUNT_RATE));
+        uint max_eth_loan_value = loan.eth_collateral_amount * USDC_TO_ETH_RATE * (100 - LIQUIDATION_DISCOUNT_RATE) / 100;
+        if(acceptable_amount > max_eth_loan_value) {
+            acceptable_amount = max_eth_loan_value;
+        }
 
-        // Thêm số dư ETH của người thanh lý và trừ số ETH thế chấp của borrower
-        balancesETH[msg.sender] += eth_received;
-        loan.eth_collateral_amount -= eth_received;
+        // Tính số dư ETH thế chấp được nhận sau khi chiết khấu
+        uint eth_collateral_to_receive = acceptable_amount * (100 - LIQUIDATION_DISCOUNT_RATE) / 100 / USDC_TO_ETH_RATE;
 
-        // Cập nhật số dư nợ còn lại của borrower
-        loan.credit_left -= acceptable_amount - estimated_interest;
+        // Cập nhật số dư ETH thế chấp của liquidator và khoản vay
+        balancesETH[msg.sender] += eth_collateral_to_receive;
+        loan.eth_collateral_amount -= eth_collateral_to_receive;
 
-        // Cập nhật thời gian trả nợ cuối cùng
-        loan.last_payment_timestamp = now;
+        // Cập nhật số dư nợ còn lại
+        loan.total_debt_left -= acceptable_amount;
 
-        // Truyển số dư UST của người thanh lý cho lender
-        transferUST(msg.sender, loan.lender_public_key, acceptable_amount);
+        // Trừ số dư USDC của liquidator và cộng số dư USDC cho lender
+        doTransferUSDC(msg.sender, loan.lender_public_key, acceptable_amount);
+
+        if(loan.total_debt_left == 0 || loan.eth_collateral_amount == 0) {
+            // Xóa khoản vay khỏi danh sách 
+            deleteLoan(loan.id, loan_index);
+        }
     }
-
-
-    // Hàm tính số tiền cần thanh lý để về dưới ngưỡng thanh lý
-    // (current_credit - x) / (collateral_value - x * (1 + collateral_bonus)) = liquidation_threshold
-    function calAmountToLiquidate(uint current_collateral, uint current_credit, uint collateral_bonus, uint liquidation_threshold) {
-        uint collateral_value = current_collateral * UST_TO_ETH_RATE;
-        uint numerator = current_credit - (liquidation_threshold / 100 * collateral_value );
-        uint denominator = 1 - (liquidation_threshold / 100 * (1 + collateral_bonus / 100));
-        uint amount_to_liquidate = numerator * 100 / denominator;
-        return amount_to_liquidate;
-    }
-    
-
-    // function createApplication(uint duration, uint interest_rate, uint creadit_amount, string calldata other_data) public {
-    //     // Check that the sender is a registered borrower
-    //     require(borrowers[msg.sender].EXISTS == true, "Only borrowers can create applications");
-
-    //     // Ensure the borrower does not have an ongoing loan or application
-    //     require(hasOngoingLoan[msg.sender] == false, "You already have an ongoing loan");
-    //     require(hasOnGoingApplication[msg.sender] == 0, "You already have an ongoing application");
-
-    //     // Create a new loan application
-    //     Application memory application;
-    //     application.borrower_public_key = msg.sender;
-    //     application.duration = duration;
-    //     application.interest_rate = interest_rate;
-    //     application.credit_amount = creadit_amount;
-    //     application.other_data = other_data;
-    //     application.isOpen = true;
-    //     applications.push(application);
-
-    //     hasOnGoingApplication[msg.sender] = applications.length; // Store application index + 1
-    // }
-
-    // function createLender(string calldata name) public {
-    //     // Create a new lender
-    //     Lender memory lender;
-    //     lender.name = name;
-    //     lender.lender_public_key = msg.sender;
-    //     lender.EXISTS = true;
-
-    //     // Ensure the sender is not already a borrower
-    //     require(borrowers[msg.sender].EXISTS != true);
-
-    //     // Store the lender
-    //     lenders[msg.sender] = lender;
-
-    //     // Initialize lender's investment status and balance
-    //     hasOngoingInvestment[msg.sender] = false;
-    //     balances[msg.sender] = 0; // Initial balance
-    // }
-
-    // function createBorrower(string calldata name) public {
-    //     // Create a new borrower
-    //     Borrower memory borrower;
-    //     borrower.name = name;
-    //     borrower.borrower_public_key = msg.sender;
-    //     borrower.EXISTS = true;
-
-    //     // Ensure the sender is not already a lender
-    //     require(lenders[msg.sender].EXISTS != true);
-
-    //     // Store the borrower
-    //     borrowers[msg.sender] = borrower;
-
-    //     // Initialize borrower's balance
-    //     balances[msg.sender] = 0; // Initial balance
-    // }
-
-
-
-    function grantLoan(uint application_index) public {
-        // Validate application index
-        require(application_index < applications.length, "Invalid application index");
-        Application memory application = applications[application_index];
-
-        // Check that the sender is a registered lender
-        require(lenders[msg.sender].EXISTS == true, "Only lenders can grant loans");
-
-        // Ensure the lender does not have an ongoing investment
-        // Lender can only fund one loan at a time
-        require(hasOngoingInvestment[msg.sender] == false, "You already have an ongoing investment");
-
-        // Ensure lender has enough balance to fund the loan
-        require(balances[msg.sender] >= application.credit_amount, "Insufficient balance to fund the loan");
-
-        // Transfer funds from lender to borrower
-        balances[msg.sender] -= application.credit_amount;
-        balances[application.borrower_public_key] += application.credit_amount;
-
-        // Record the loan and investment
-        loans.push(Loan({
-            borrower_public_key: application.borrower_public_key,
-            lender_public_key: msg.sender,
-            duration: application.duration,
-            interest_rate: application.interest_rate,
-            credit_amount: application.credit_amount,
-            other_data: application.other_data,
-            EXISTS: true
-        }));
-
-        // Close the application  
-        applications[application_index].isOpen = false;
-
-        // Mark the borrower as having an ongoing loan
-        hasOngoingLoan[application.borrower_public_key] = true;
-
-        // Mark the lender as having an ongoing investment  
-        hasOngoingInvestment[msg.sender] = true;
-
-        // Clear the borrower's ongoing application status
-        hasOnGoingApplication[application.borrower_public_key] = 0;
-    }
-
-    function repayLoan(uint amount, uint estimatedInterest)
-
 }
