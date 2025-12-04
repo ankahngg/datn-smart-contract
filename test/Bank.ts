@@ -135,6 +135,11 @@ describe("Bank Contract", function () {
           data: log.data,
           topics: log.topics,
         }) as { args: { user: string; amount: bigint } };
+        console.log("parsedLog:", parsedLog);
+        console.log("decoded:", decoded);
+        console.log("user:", decoded?.args.user);
+        console.log("amount:", decoded?.args.amount);
+        
         return (
           decoded &&
           decoded.args.user === walletClient[0].account.address &&
