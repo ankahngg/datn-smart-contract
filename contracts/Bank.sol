@@ -3,7 +3,10 @@ pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
+
+
 contract Bank {
+
     // Lưu tỉ lệ chuyển đổi giữa USDC và ETH
     uint public USDC_TO_ETH_RATE = 1000; // 1 ETH = 1000 USDC
 
@@ -86,6 +89,14 @@ contract Bank {
         return balancesETH[msg.sender];
     }
 
+    function getApplicationLoanIndex(uint application_id) external view returns (uint) {
+        return loanApplicationsIndexMap[application_id];
+    }
+
+    function getLoanIndex(uint loan_id) external view returns (uint) {
+        return loansIndexMap[loan_id];
+    }
+
 
     struct User {
         string name;
@@ -125,6 +136,21 @@ contract Bank {
 
     uint public loan_counter = 0;
 
+    function parseUSDC(uint amount) internal pure returns (uint) {
+        return amount * 1e6;
+    }
+
+    function parseETH(uint amount) internal pure returns (uint) {
+        return amount * 1e18;
+    }
+
+    function formatUSDC(uint amount) internal pure returns (uint) {
+        return amount / 1e6;
+    }
+
+    function formatETH(uint amount) internal pure returns (uint) {
+        return amount / 1e18;
+    }
 
     event CollectFees(address indexed payer, uint amount);
     function collectFees(address payer) internal {
@@ -135,9 +161,21 @@ contract Bank {
     }
 
     event LoanApplicationCreated(
-        LoanApplication indexed application
+        uint id,
+        address borrower_public_key,
+        uint duration_in_months,
+        uint interest_rate_per_month,
+        uint credit_amount,
+        uint eth_collateral_amount,
+        string other_data
     );
     function createLoanApplication(uint duration, uint interest_rate_per_month, uint credit_amount, uint eth_collateral_amount) public {
+        // Kiểm tra người dùng có đủ số dư USDC để trả phí tạo đơn vay
+        require(balancesUSDC[msg.sender] >= 1, "Insufficient USDC balance to create loan application");
+        
+        // Kiểm tra người dùng có đủ số dư ETH thế chấp
+        require(balancesETH[msg.sender] >= eth_collateral_amount, "Insufficient ETH balance for collateral");
+        
         // kiểm tra duration ít nhất là 3 tháng
         require(duration >= 3, "Duration must be at least 3 months");
 
@@ -151,7 +189,7 @@ contract Bank {
         require(credit_amount > 0, "Credit amount must be greater than 0");
 
         // kiểm tra credit_amount không vượt quá tỉ lệ LTV
-        uint max_credit_amount = eth_collateral_amount * USDC_TO_ETH_RATE * MAX_LOAN_TO_COLLATERAL / 100;
+        uint max_credit_amount = formatETH(eth_collateral_amount) * USDC_TO_ETH_RATE * 1e6* MAX_LOAN_TO_COLLATERAL / 100;
         require(credit_amount <= max_credit_amount, "Credit amount exceeds max");
         
         // Tạo đơn vay
@@ -172,7 +210,15 @@ contract Bank {
         balancesUSDC[msg.sender] -= 1; 
         balancesUSDC[owner] += 1;
 
-        emit LoanApplicationCreated(application);
+        emit LoanApplicationCreated(
+            application.id,
+            application.borrower_public_key,
+            application.duration_in_months,
+            application.interest_rate_per_month,
+            application.credit_amount,
+            application.eth_collateral_amount,
+            application.other_data
+        );
     }
 
     event CancelLoanApplication(uint indexed application_id,  address indexed borrower);
@@ -185,7 +231,6 @@ contract Bank {
 
         // Kiểm tra người hủy là borrower
         require(application.borrower_public_key == msg.sender, "Only borrower can cancel the application");
-
 
         // Hoàn trả số dư ETH thế chấp
         balancesETH[msg.sender] += application.eth_collateral_amount;
@@ -284,8 +329,7 @@ contract Bank {
         doTransferUSDC(msg.sender, application.borrower_public_key, application.credit_amount);
 
         // Trừ chi phí apply đơn vay (giả sử là 1 USDC)
-        balancesUSDC[msg.sender] -= 1;
-        balancesUSDC[owner] += 1;
+        collectFees(msg.sender);
 
         // Xóa đơn vay khỏi danh sách
         deleteLoanApplication(application_id, application_index);
