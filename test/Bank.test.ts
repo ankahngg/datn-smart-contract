@@ -1,9 +1,15 @@
 import { before, beforeEach, describe, it } from "node:test";
 import { expect } from "chai";
 import hre from "hardhat";
-import { depositEther, depositUSDC, mintMockUSDC, parseUSDC } from "./utils.js";
+import {
+  depositEther,
+  depositUSDC,
+  mintMockUSDC,
+  parseLoan,
+  parseUSDC,
+} from "./utils.js";
 import { parseEther, decodeEventLog, parseEventLogs } from "viem";
-import { LoanApplication } from "./models.js";
+import { Loan, LoanApplication, PayLoanResult } from "./models.js";
 import { fail } from "assert";
 
 const { viem, networkHelpers } = await hre.network.connect({
@@ -26,13 +32,19 @@ describe("Bank Contract", function () {
     await mintMockUSDC(
       usdc,
       walletClient[0].account.address,
-      parseUSDC("1000000"), // 1,000,000 USDC 
+      parseUSDC("1000000"), // 1,000,000 USDC
       publicClient
     );
     await mintMockUSDC(
       usdc,
       walletClient[1].account.address,
-      parseUSDC("2000000"), // 1,000,000 USDC 
+      parseUSDC("2000000"), // 2,000,000 USDC
+      publicClient
+    );
+    await mintMockUSDC(
+      usdc,
+      walletClient[2].account.address,
+      parseUSDC("1000000"), // 1,000,000 USDC
       publicClient
     );
   });
@@ -57,9 +69,16 @@ describe("Bank Contract", function () {
       expect(balance).to.equal(parseUSDC("2000000"));
     });
 
+    it("Should mint correct amounts to wallet[2]", async () => {
+      const balance = await usdc.read.balanceOf([
+        walletClient[2].account.address,
+      ]);
+      expect(balance).to.equal(parseUSDC("1000000"));
+    });
+
     it("Should have correct total supply", async () => {
       const totalSupply = await usdc.read.totalSupply();
-      expect(totalSupply).to.equal(parseUSDC("3000000"));
+      expect(totalSupply).to.equal(parseUSDC("4000000"));
     });
   });
 
@@ -178,9 +197,11 @@ describe("Bank Contract", function () {
 
   describe("USDC Deposits and Withdraw", () => {
     it("Should allow USDC deposits, withdraw and update balances", async () => {
-      const depositAmount = parseUSDC("1000") // 1,000 USDC with 6 decimals
+      const depositAmount = parseUSDC("1000"); // 1,000 USDC with 6 decimals
       // Approve USDC transfer
-      const approveTx = await usdc.write.approve([bank.address, depositAmount],{
+      const approveTx = await usdc.write.approve(
+        [bank.address, depositAmount],
+        {
           account: walletClient[0].account,
         }
       );
@@ -196,7 +217,7 @@ describe("Bank Contract", function () {
       expect(balance).to.equal(depositAmount);
 
       // Withdraw 500 USDC
-      const withdrawAmount = parseUSDC("500") 
+      const withdrawAmount = parseUSDC("500");
       const withdrawTx = await bank.write.withdrawUSDC([withdrawAmount], {
         account: walletClient[0].account,
       });
@@ -207,8 +228,10 @@ describe("Bank Contract", function () {
 
     it("Should accumulate multiple USDC deposits and withdraws", async () => {
       // First Deposit 1000 USDC
-      const firstDeposit = parseUSDC("1000")
-      const approveTx1 = await usdc.write.approve([bank.address, firstDeposit],{
+      const firstDeposit = parseUSDC("1000");
+      const approveTx1 = await usdc.write.approve(
+        [bank.address, firstDeposit],
+        {
           account: walletClient[1].account,
         }
       );
@@ -219,8 +242,10 @@ describe("Bank Contract", function () {
       await publicClient.waitForTransactionReceipt({ hash: tx1 });
 
       // Second Deposit 2000 USDC
-      const secondDeposit = parseUSDC("2000")
-      const approveTx2 = await usdc.write.approve([bank.address, secondDeposit],{
+      const secondDeposit = parseUSDC("2000");
+      const approveTx2 = await usdc.write.approve(
+        [bank.address, secondDeposit],
+        {
           account: walletClient[1].account,
         }
       );
@@ -237,7 +262,7 @@ describe("Bank Contract", function () {
       expect(balance).to.equal(firstDeposit + secondDeposit);
 
       // Withdraw 2500 USDC
-      const withdrawAmount = parseUSDC("2500")
+      const withdrawAmount = parseUSDC("2500");
       const withdrawTx = await bank.write.withdrawUSDC([withdrawAmount], {
         account: walletClient[1].account,
       });
@@ -256,11 +281,22 @@ describe("Bank Contract", function () {
   describe("Loan Application", () => {
     it("Should create a loan application and store it correctly", async () => {
       //console.log("Current Ether balance in Bank:", await bank.read.balancesETH([walletClient[0].account.address]));
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
 
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 1n; // 1%
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n; // 1%
       const creditAmount = parseUSDC("500"); // 500 USDC
       const ethCollateral = parseEther("1"); // 1 ETH as collateral
 
@@ -270,7 +306,7 @@ describe("Bank Contract", function () {
           account: walletClient[0].account,
         }
       );
-      
+
       await publicClient.waitForTransactionReceipt({ hash: tx });
 
       // Verify loan application was created
@@ -279,10 +315,15 @@ describe("Bank Contract", function () {
     });
 
     it("Should reject loan application without sufficient USDC balance for fee", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
       // Note: Not depositing USDC to walletClient[0]
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 1n;
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n;
       const creditAmount = parseUSDC("500");
       const ethCollateral = parseEther("1"); // 1 ETH as collateral
       try {
@@ -294,17 +335,30 @@ describe("Bank Contract", function () {
         );
         await publicClient.waitForTransactionReceipt({ hash: tx });
         fail("Expected error was not thrown");
-      } catch (error:any) {
-        expect(error.message).to.include("Insufficient USDC balance to create loan application");
+      } catch (error: any) {
+        expect(error.message).to.include(
+          "Insufficient USDC balance to create loan application"
+        );
       }
     });
 
-     it("Should reject loan application with insufficient collateral", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("1"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
+    it("Should reject loan application with insufficient collateral", async () => {
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("1"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
 
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 1n;
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n;
       const creditAmount = parseUSDC("500");
       const ethCollateral = parseEther("2"); // 2 ETH as collateral
 
@@ -317,17 +371,30 @@ describe("Bank Contract", function () {
         );
         await publicClient.waitForTransactionReceipt({ hash: tx });
         fail("Expected error was not thrown");
-      } catch (error:any) {
-        expect(error.message).to.include("Insufficient ETH balance for collateral");
+      } catch (error: any) {
+        expect(error.message).to.include(
+          "Insufficient ETH balance for collateral"
+        );
       }
     });
 
     it("Should reject loan application exceeding LTV", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
 
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 1n;
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n;
       const creditAmount = parseUSDC("2000"); // 2000 USDC
       const ethCollateral = parseEther("1"); // 1 ETH as collateral
 
@@ -341,41 +408,29 @@ describe("Bank Contract", function () {
         );
         await publicClient.waitForTransactionReceipt({ hash: tx });
         fail("Expected error was not thrown");
-      } catch (error:any) {
+      } catch (error: any) {
         errorCaught = true;
         expect(error.message).to.include("Credit amount exceeds max");
       }
     });
 
     it("Should reject loan apllication with zero interest rate", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
 
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 0n;
-      const creditAmount = parseUSDC("500");
-      const ethCollateral = parseEther("1"); // 1 ETH as collateral
-
-      try {
-        const tx = await bank.write.createLoanApplication(
-          [durationInMonths, interestRatePerMonth, creditAmount, ethCollateral],
-          { 
-            account: walletClient[0].account, 
-          }
-        );
-        await publicClient.waitForTransactionReceipt({ hash: tx });
-        fail("Expected error was not thrown");
-      }
-      catch (error:any) {
-        expect(error.message).to.include("Interest rate must be greater than 0");
-      }
-    });
-
-    it("Should reject loan application with high interest rate", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 10n;
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 0n;
       const creditAmount = parseUSDC("500");
       const ethCollateral = parseEther("1"); // 1 ETH as collateral
 
@@ -388,16 +443,64 @@ describe("Bank Contract", function () {
         );
         await publicClient.waitForTransactionReceipt({ hash: tx });
         fail("Expected error was not thrown");
-      } catch (error:any) {
-        expect(error.message).to.include("Interest rate must be less than or equal to 5%");
+      } catch (error: any) {
+        expect(error.message).to.include(
+          "Interest rate must be greater than 0"
+        );
+      }
+    });
+
+    it("Should reject loan application with high interest rate", async () => {
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 10n;
+      const creditAmount = parseUSDC("500");
+      const ethCollateral = parseEther("1"); // 1 ETH as collateral
+
+      try {
+        const tx = await bank.write.createLoanApplication(
+          [durationInMonths, interestRatePerMonth, creditAmount, ethCollateral],
+          {
+            account: walletClient[0].account,
+          }
+        );
+        await publicClient.waitForTransactionReceipt({ hash: tx });
+        fail("Expected error was not thrown");
+      } catch (error: any) {
+        expect(error.message).to.include(
+          "Interest rate must be less than or equal to 5%"
+        );
       }
     });
 
     it("Should reject loan application with zero credit amount", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 1n;
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n;
       const creditAmount = 0n;
       const ethCollateral = parseEther("1"); // 1 ETH as collateral
       try {
@@ -409,16 +512,29 @@ describe("Bank Contract", function () {
         );
         await publicClient.waitForTransactionReceipt({ hash: tx });
         fail("Expected error was not thrown");
-      } catch (error:any) {
-        expect(error.message).to.include("Credit amount must be greater than 0");
+      } catch (error: any) {
+        expect(error.message).to.include(
+          "Credit amount must be greater than 0"
+        );
       }
     });
 
     it("Should reject loan application with low duration", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
-      const durationInMonths:BigInt = 0n;
-      const interestRatePerMonth:BigInt = 1n;
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 0n;
+      const interestRatePerMonth: BigInt = 1n;
       const creditAmount = parseUSDC("500");
       const ethCollateral = parseEther("1"); // 1 ETH as collateral
       try {
@@ -430,17 +546,27 @@ describe("Bank Contract", function () {
         );
         await publicClient.waitForTransactionReceipt({ hash: tx });
         fail("Expected error was not thrown");
-      }
-      catch (error:any) {
+      } catch (error: any) {
         expect(error.message).to.include("Duration must be at least 3 months");
       }
     });
 
     it("Should emit LoanApplicationCreated event on successful application", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 1n;
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n;
       const creditAmount = parseUSDC("500");
       const ethCollateral = parseEther("1"); // 1 ETH as collateral
       const tx = await bank.write.createLoanApplication(
@@ -449,33 +575,50 @@ describe("Bank Contract", function () {
           account: walletClient[0].account,
         }
       );
-      const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash: tx,
+      });
 
       const eventLogs = parseEventLogs({
         abi: bank.abi,
         logs: receipt.logs,
         eventName: "LoanApplicationCreated",
-      }) as unknown as { args:  LoanApplication}[];
+      }) as unknown as { args: LoanApplication }[];
 
       // console.log("Parsed LoanApplicationCreated event logs:", eventLogs);
       expect(eventLogs.length).to.be.greaterThan(0);
       const application = eventLogs[0].args;
       // console.log("LoanApplicationCreated event args:", application);
-      expect(application.borrower_public_key.toLowerCase()).to.equal(walletClient[0].account.address.toLowerCase());
+      expect(application.borrower_public_key.toLowerCase()).to.equal(
+        walletClient[0].account.address.toLowerCase()
+      );
       expect(application.duration_in_months).to.equal(durationInMonths);
-      expect(application.interest_rate_per_month).to.equal(interestRatePerMonth);
+      expect(application.interest_rate_per_month).to.equal(
+        interestRatePerMonth
+      );
       expect(application.credit_amount).to.equal(creditAmount);
       expect(application.eth_collateral_amount).to.equal(ethCollateral);
     });
 
     it("Should cancel a loan application correctly", async () => {
-      await depositEther(bank, walletClient[0].account, parseEther("2"), publicClient);
-      await depositUSDC(bank, usdc, walletClient[0].account, parseUSDC("1000"), publicClient);
-      const durationInMonths:BigInt = 6n;
-      const interestRatePerMonth:BigInt = 1n;
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n;
       const creditAmount = parseUSDC("500");
       const ethCollateral = parseEther("1"); // 1 ETH as collateral
-      
+
       // Create the loan application 1
       var tx = await bank.write.createLoanApplication(
         [durationInMonths, interestRatePerMonth, creditAmount, ethCollateral],
@@ -511,10 +654,13 @@ describe("Bank Contract", function () {
           account: walletClient[1].account,
         });
         await publicClient.waitForTransactionReceipt({ hash: cancelTx });
-        fail("Expected error (Only borrower can cancel the application) was not thrown");
-      }
-      catch (error:any) {
-        expect(error.message).to.include("Only borrower can cancel the application");
+        fail(
+          "Expected error (Only borrower can cancel the application) was not thrown"
+        );
+      } catch (error: any) {
+        expect(error.message).to.include(
+          "Only borrower can cancel the application"
+        );
       }
 
       // Cancel the loan application1 with in correct id
@@ -525,8 +671,7 @@ describe("Bank Contract", function () {
         });
         await publicClient.waitForTransactionReceipt({ hash: cancelTx });
         fail("Expected error (Invalid application id) was not thrown");
-      }
-      catch (error:any) {
+      } catch (error: any) {
         expect(error.message).to.include("Invalid application id");
       }
 
@@ -539,7 +684,7 @@ describe("Bank Contract", function () {
       console.log("Verifying cancelled application 1...");
       const application1_index = await bank.read.getApplicationLoanIndex([0n]);
       expect(application1_index).to.equal(0n); // Should be removed from index map
-      
+
       // Verify the application2 still exists
       console.log("Verifying existing application 2...");
       const application2_index = await bank.read.getApplicationLoanIndex([1n]);
@@ -551,17 +696,246 @@ describe("Bank Contract", function () {
       ]);
       // 2 ETH deposited - 2 ETH collateral + 1 ETH refunded = 1 ETH
       expect(ethBalanceAfterCancel).to.be.equal(parseEther("1"));
-
     });
 
+    it("Should emit LoanApplicationCancelled event on successful cancellation", async () => {
+      await depositEther(
+        bank,
+        walletClient[0].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[0].account,
+        parseUSDC("1000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n;
+      const creditAmount = parseUSDC("500");
+      const ethCollateral = parseEther("1"); // 1 ETH as collateral
+      // Create the loan application
+      var tx = await bank.write.createLoanApplication(
+        [durationInMonths, interestRatePerMonth, creditAmount, ethCollateral],
+        {
+          account: walletClient[0].account,
+        }
+      );
+      await publicClient.waitForTransactionReceipt({ hash: tx });
+      // Cancel the loan application
+      const cancelTx = await bank.write.cancelLoanApplication([0n], {
+        account: walletClient[0].account,
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash: cancelTx,
+      });
+      const eventLogs = parseEventLogs({
+        abi: bank.abi,
+        logs: receipt.logs,
+        eventName: "CancelLoanApplication",
+      }) as unknown as { args: { application_id: number; borrower: string } }[];
+      //console.log("Parsed CancelLoanApplication event logs:", eventLogs);
 
-    
+      expect(eventLogs.length).to.be.greaterThan(0);
+      const application = eventLogs[0].args;
+      //console.log("CancelLoanApplication event args:", application);
+      expect(application.application_id).to.equal(0n);
+      expect(application.borrower.toLowerCase()).to.equal(
+        walletClient[0].account.address.toLowerCase()
+      );
+    });
   });
 
+  describe("Apply Loan Application", () => {
+    beforeEach(async function () {
+      // Setup borrower use walletClient[1]
+      await depositEther(
+        bank,
+        walletClient[1].account,
+        parseEther("2"),
+        publicClient
+      );
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[1].account,
+        parseUSDC("1000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 6n;
+      const interestRatePerMonth: BigInt = 1n;
+      const creditAmount = parseUSDC("500");
+      const ethCollateral = parseEther("1"); // 1 ETH as collateral
+      // Create the loan application
+      var tx = await bank.write.createLoanApplication(
+        [durationInMonths, interestRatePerMonth, creditAmount, ethCollateral],
+        {
+          account: walletClient[1].account,
+        }
+      );
+      await publicClient.waitForTransactionReceipt({ hash: tx });
+    });
 
- 
+    it("Should apply a loan application correctly", async () => {
+      // Setup lender use walletClient[2]
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[2].account,
+        parseUSDC("10000"),
+        publicClient
+      );
+      // Apply the loan application
+      const tx = await bank.write.applyLoanApplication([0n], {
+        account: walletClient[2].account,
+      });
+      await publicClient.waitForTransactionReceipt({ hash: tx });
+      // Verify loan is created
+      console.log("Verifying loan is created...");
+      const loan = await bank.read.loans([1n]);
+      const parsedLoan: Loan = parseLoan(loan);
+      expect(parsedLoan).to.exist;
+      //console.log("parsedLoan details:", parsedLoan);
+      expect(parsedLoan.borrower_public_key.toLowerCase()).to.equal(
+        walletClient[1].account.address.toLowerCase()
+      );
+      expect(parsedLoan.lender_public_key.toLowerCase()).to.equal(
+        walletClient[2].account.address.toLowerCase()
+      );
 
+      // Verify borrower's USDC balance increased
+      console.log("Verifying borrower's USDC balance...");
+      const borrowerUSDCBalance = await bank.read.getBalanceUSDC({
+        account: walletClient[1].account,
+      });
+      expect(borrowerUSDCBalance).to.equal(parseUSDC("1499")); // 1000 initial + 500 loan - 1 create application fee
 
+      // Verify lender's USDC balance decreased
+      console.log("Verifying lender's USDC balance...");
+      const lenderUSDCBalance = await bank.read.getBalanceUSDC({
+        account: walletClient[2].account,
+      });
+      expect(lenderUSDCBalance).to.equal(parseUSDC("9499")); // 10000 initial - 500 loan - 1 apply application fee
+    });
 
+    it("Should emit ApllyLoanApplication event on successful loan application", async () => {
+      // Setup lender use walletClient[2]
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[2].account,
+        parseUSDC("10000"),
+        publicClient
+      );
+      // Apply the loan application
+      const tx = await bank.write.applyLoanApplication([0n], {
+        account: walletClient[2].account,
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash: tx,
+      });
+      const eventLogs = parseEventLogs({
+        abi: bank.abi,
+        logs: receipt.logs,
+        eventName: "ApllyLoanApplication",
+      }) as unknown as { args: Loan }[];
+      // console.log("Parsed LoanCreated event logs:", eventLogs);
+      expect(eventLogs.length).to.be.greaterThan(0);
+      const loan = eventLogs[0].args;
+      //console.log("Loan Aplly event args:", loan);
+      expect(loan.borrower_public_key.toLowerCase()).to.equal(
+        walletClient[1].account.address.toLowerCase()
+      );
+      expect(loan.lender_public_key.toLowerCase()).to.equal(
+        walletClient[2].account.address.toLowerCase()
+      );
+      expect(loan.credit_amount).to.equal(parseUSDC("500"));
+      expect(loan.eth_collateral_amount).to.equal(parseEther("1"));
+      expect(loan.duration_in_months).to.equal(6n);
+      expect(loan.interest_rate_per_month).to.equal(1n);
+    });
+  });
+
+  describe("Pay Loan", () => {
+    beforeEach(async function () {
+      // Setup borrower use walletClient[1]
+      await depositEther(bank, walletClient[1].account, parseEther("2"), publicClient);
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[1].account,
+        parseUSDC("10000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 10n;
+      const interestRatePerMonth: BigInt = 1n;
+      const creditAmount = parseUSDC("1000");
+      const ethCollateral = parseEther("2");
+      // Create the loan application
+      var tx = await bank.write.createLoanApplication(
+        [durationInMonths, interestRatePerMonth, creditAmount, ethCollateral],
+        {          account: walletClient[1].account,
+        }
+      );
+      await publicClient.waitForTransactionReceipt({ hash: tx });
+
+      // Setup lender use walletClient[2]
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[2].account,
+        parseUSDC("10000"),
+        publicClient
+      );
+      // Apply the loan application
+      tx = await bank.write.applyLoanApplication([0n], {
+        account: walletClient[2].account,
+      });
+      await publicClient.waitForTransactionReceipt({ hash: tx });
+
+    });
+    it("Should pay loan correctly", async () => {  
+      // Pass time to accrue some interest (1 month)
+      await networkHelpers.time.increase(30 * 24 * 60 * 60); // Increase by 30 days    
+      // Pay the loan
+      const payAmount = parseUSDC("150");
+      const tx = await bank.write.payLoan([0n, payAmount], {
+        account: walletClient[1].account,
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+      
+      // check debug events
+      const eventDebugLogs = parseEventLogs({
+        abi: bank.abi,
+        logs: receipt.logs,
+        eventName: "Debug",
+      }) as unknown as { args: { val: bigint } }[];
+
+      console.log("Debug :", eventDebugLogs[0].args.val);
+
+      //check events
+      const eventLogs = parseEventLogs({
+        abi: bank.abi,
+        logs: receipt.logs,
+        eventName: "PayLoan",
+      }) as unknown as { args: PayLoanResult }[];
+      expect(eventLogs.length).to.be.greaterThan(0);
+      const payLoanEvent = eventLogs[0].args;
+      console.log("PayLoan event args:", payLoanEvent);
+      expect(payLoanEvent.loan_id).to.equal(0n);
+      expect(payLoanEvent.borrower.toLowerCase()).to.equal(
+        walletClient[1].account.address.toLowerCase()
+      );
+      expect(payLoanEvent.lender.toLowerCase()).to.equal(
+        walletClient[2].account.address.toLowerCase()
+      );
+      expect(payLoanEvent.credit_threshold).equal(parseUSDC("900"));
+      expect
+      
+
+    });
+  });
 
 });

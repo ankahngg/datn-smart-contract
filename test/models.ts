@@ -7,3 +7,30 @@ export type LoanApplication = {
     eth_collateral_amount : bigint;
     other_data : string;
 };
+
+export type Loan = {
+    id : bigint;
+    borrower_public_key : `0x${string}`;
+    lender_public_key : `0x${string}`;
+    duration_in_months : bigint;
+    interest_rate_per_month : bigint;
+    credit_amount : bigint;
+    eth_collateral_amount : bigint;
+    start_timestamp : bigint;
+    other_data : string;
+    last_payment_timestamp : bigint;
+    credit_left : bigint;
+    is_liquidated : boolean;
+    total_debt_left : bigint;
+};
+
+export type PayLoanResult = {
+    loan_id : bigint, 
+    borrower: `0x${string}`, 
+    lender: `0x${string}`,
+    timestamp : bigint,
+    amount : bigint,
+    residual_amount: bigint,
+    credit_threshold : bigint,
+    credit_left: bigint,
+};

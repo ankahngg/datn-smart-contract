@@ -14,15 +14,58 @@ contract Bank {
     uint public MAX_LOAN_TO_COLLATERAL = 70; // 70%
 
     // Lưu ngưỡng thanh lý
-    uint public LIQUIDATION_THRESHOLD = 85; // 90%
+    uint public LIQUIDATION_THRESHOLD = 85; // 85%
 
     // Lưu tỉ lệ chiết khấu khi thanh lý thế chấp
-    uint public LIQUIDATION_DISCOUNT_RATE = 8; // 10%
+    uint public LIQUIDATION_DISCOUNT_RATE = 8; // 8%
 
     // Lưu tỉ lệ chiết khấu khi trả sớm
     uint public PREPAY_DISCOUNT_RATE = 20; // 20%
 
+
+    // Hồ sơ vay
+    struct LoanApplication {
+        uint id;
+        address borrower_public_key;
+        uint duration_in_months;
+        uint interest_rate_per_month;
+        uint credit_amount;
+        uint eth_collateral_amount;
+        string other_data;
+    }
+
+    // Thông tin khoản vay
+    struct Loan {
+        uint id;
+        address borrower_public_key;
+        address lender_public_key;
+        uint start_timestamp;
+        uint duration_in_months;
+        uint end_timestamp;
+        uint interest_rate_per_month;
+        uint credit_amount;
+        uint eth_collateral_amount;
+        string other_data;
+        uint last_payment_timestamp;
+        uint credit_left;
+        bool is_liquidated;
+        uint total_debt_left;
+    }
+
+    // Lưu trữ thông tin các đơn đăng ký vay
+    LoanApplication[] public loanApplications;
+    mapping(uint => uint) public loanApplicationsIndexMap; // map từ id đơn vay đến index trong mảng loanApplications
+
+    // Lưu trữ thông tin các khoản vay của người dùng
+    Loan[] public loans;
+    mapping(uint => uint) public loansIndexMap; // map từ id khoản vay đến index trong mảng loans
+
+    // Hợp đồng token USDC
     IERC20 public usdcToken;
+
+    // Bộ đếm ID cho đơn đăng ký vay và khoản vay
+    uint public application_counter = 0;
+    uint public loan_counter = 0;
 
     // Lưu trữ số dư USDC (Coin tự phát hành) của mỗi người dùng
     mapping(address => uint) public balancesUSDC;
@@ -31,6 +74,7 @@ contract Bank {
     mapping(address => uint) public balancesETH;
 
     address public owner;
+
     constructor() {
         owner = msg.sender;
         usdcToken = IERC20(address(0x5FbDB2315678afecb367f032d93F642f64180aa3)); // Địa chỉ hợp đồng USDC trên mạng chính Ethereum
@@ -41,13 +85,7 @@ contract Bank {
     // Lưu trữ thông tin người dùng
     mapping(address => User) public user;
 
-    // Lưu trữ thông tin các đơn đăng ký vay
-    LoanApplication[] public loanApplications;
-    mapping(uint => uint) public loanApplicationsIndexMap; // map từ id đơn vay đến index trong mảng loanApplications
-
-    // Lưu trữ thông tin các khoản vay của người dùng
-    Loan[] public loans;
-    mapping(uint => uint) public loansIndexMap; // map từ id khoản vay đến index trong mảng loans
+    
 
     event DepositUSDC(address indexed user, uint amount);
     function depositUSDC(uint amount) external  {
@@ -103,38 +141,7 @@ contract Bank {
         address user_public_key;
     }
 
-    // Loan Application Structure
-    struct LoanApplication {
-        uint id;
-        address borrower_public_key;
-        uint duration_in_months;
-        uint interest_rate_per_month;
-        uint credit_amount;
-        uint eth_collateral_amount;
-        string other_data;
-    }
-
-    struct Loan {
-        uint id;
-        address borrower_public_key;
-        address lender_public_key;
-        uint start_timestamp;
-        uint duration_in_months;
-        uint end_timestamp;
-        uint interest_rate_per_month;
-        uint credit_amount;
-        uint eth_collateral_amount;
-        string other_data;
-        uint last_payment_timestamp;
-        uint credit_left;
-
-        bool is_liquidated;
-        uint total_debt_left;
-    }
-
-    uint public application_counter = 0;
-
-    uint public loan_counter = 0;
+    
 
     function parseUSDC(uint amount) internal pure returns (uint) {
         return amount * 1e6;
@@ -155,8 +162,8 @@ contract Bank {
     event CollectFees(address indexed payer, uint amount);
     function collectFees(address payer) internal {
         // Hàm này có thể được sử dụng để thu phí từ các giao dịch
-        balancesUSDC[payer] -= 1; // Giả sử phí là 1 USDC
-        balancesUSDC[owner] += 1;
+        balancesUSDC[payer] -= parseUSDC(1); // Giả sử phí là 1 USDC
+        balancesUSDC[owner] += parseUSDC(1);
         emit CollectFees(payer, 1);
     }
 
@@ -207,8 +214,7 @@ contract Bank {
         balancesETH[msg.sender] -= eth_collateral_amount;
 
         // trừ chi phí tạo đơn vay (giả sử là 1 USDC)
-        balancesUSDC[msg.sender] -= 1; 
-        balancesUSDC[owner] += 1;
+        collectFees(msg.sender);
 
         emit LoanApplicationCreated(
             application.id,
@@ -275,8 +281,13 @@ contract Bank {
 
     function calInterest(uint principal, uint rate_per_month, uint time_in_seconds) internal pure returns (uint) {
         // Lãi suất 1s = lãi suất tháng / (30 days * 24 hours * 60 minutes * 60 seconds)
-        uint interest = principal * rate_per_month /  2592000 * time_in_seconds;
-        return interest;
+        uint interest = principal 
+        * rate_per_month 
+        * time_in_seconds 
+        / 100 
+        / 2592000; // 30 days = 2592000 seconds
+
+    return interest;
     }
 
     function doTransferUSDC(address from, address to, uint amount) internal {
@@ -285,8 +296,22 @@ contract Bank {
         balancesUSDC[to] += amount;
     }
 
-    event LoanApplied(
-        Loan indexed loan
+    event ApllyLoanApplication(
+        uint id,
+        address borrower_public_key,
+        address lender_public_key,
+        uint start_timestamp,
+        uint duration_in_months,
+        uint end_timestamp,
+        uint interest_rate_per_month,
+        uint credit_amount,
+        uint eth_collateral_amount,
+        string other_data,
+        uint last_payment_timestamp,
+        uint credit_left,
+        bool is_liquidated,
+        uint total_debt_left
+
     );
     function applyLoanApplication(uint application_id) public {
         // Lấy index đơn vay từ id
@@ -298,8 +323,8 @@ contract Bank {
         // Kiểm tra người apply không phải là borrower
         require(application.borrower_public_key != msg.sender, "Borrower cannot apply to own application");
 
-        // Kiểm tra lender có đủ số dư USDC để cho vay
-        require(balancesUSDC[msg.sender] >= application.credit_amount, "Insufficient USDC balance to fund the loan");
+        // Kiểm tra lender có đủ số dư USDC để cho vay + phí apply đơn vay
+        require(balancesUSDC[msg.sender] >= application.credit_amount + parseUSDC(1), "Insufficient USDC balance to fund the loan");
 
         uint current_time = block.timestamp;
 
@@ -334,8 +359,25 @@ contract Bank {
         // Xóa đơn vay khỏi danh sách
         deleteLoanApplication(application_id, application_index);
 
-        emit LoanApplied(newLoan);
+        emit ApllyLoanApplication({
+            id: newLoan.id,
+            borrower_public_key: newLoan.borrower_public_key,
+            lender_public_key: newLoan.lender_public_key,
+            start_timestamp: newLoan.start_timestamp,
+            duration_in_months: newLoan.duration_in_months,
+            end_timestamp: newLoan.end_timestamp,
+            interest_rate_per_month: newLoan.interest_rate_per_month,
+            credit_amount: newLoan.credit_amount,
+            eth_collateral_amount: newLoan.eth_collateral_amount,
+            other_data: newLoan.other_data,
+            last_payment_timestamp: newLoan.last_payment_timestamp,
+            credit_left: newLoan.credit_left,
+            is_liquidated: newLoan.is_liquidated,
+            total_debt_left: newLoan.total_debt_left
+        });
     }
+
+    event Debug(uint val);
 
     event EndPayLoan(
         uint indexed loan_id, 
@@ -345,6 +387,7 @@ contract Bank {
     event PayLoan(
         uint indexed loan_id, 
         address indexed borrower, 
+        address indexed lender,
         uint timestamp,
         uint amount,
         uint residual_amount,
@@ -358,7 +401,7 @@ contract Bank {
         require(loan_index != 0, "Invalid loan id");
 
         // Lấy khoản vay của borrower
-        Loan memory loan = loans[loan_index];
+        Loan storage loan = loans[loan_index];
 
         // Kiểm tra loan chưa bị thanh lý
         require(loan.is_liquidated == false, "Loan has been liquidated");
@@ -371,20 +414,21 @@ contract Bank {
         
         // Kiểm tra thời gian vay chưa kết thúc
         uint current_time = block.timestamp;
+        require(current_time < loan.end_timestamp, "Loan duration has ended");
         uint time_left = loan.end_timestamp - current_time;
-        require(time_left > 0, "Loan duration has ended");
 
         // Tính gốc ngưỡng hiện tại
         uint credit_threshold = loan.credit_amount / loan.duration_in_months * (time_left / (30 days) + 1);
 
         // Tính lãi suất ước tính theo giây
         uint estimate_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, current_time - loan.last_payment_timestamp);
+        emit Debug(estimate_interest);
 
         // Tính số tiền trả nợ sau khi trừ lãi suất
         uint pay_after_interest = amount - estimate_interest;
 
         // Kiểm tra số tiền trả nợ với gốc ngưỡng
-        if(loan.credit_left - pay_after_interest >= credit_threshold) {
+        if(loan.credit_left >= credit_threshold + pay_after_interest) {
             /// Nếu trả nợ không vượt quá gốc ngưỡng thì chấp nhận
             // Cập nhật số dư nợ còn lại
             loan.credit_left -= pay_after_interest;
@@ -395,7 +439,7 @@ contract Bank {
             // Trừ số dư USDC của borrower và cộng số dư USDC cho lender
             doTransferUSDC(msg.sender, loan.lender_public_key, amount);
 
-            emit PayLoan(loan_id, msg.sender, current_time, amount, 0, credit_threshold, loan.credit_left);
+            emit PayLoan(loan_id, msg.sender,loan.lender_public_key, current_time, amount, 0, credit_threshold, loan.credit_left);
         } else {
             /// Nếu trả nợ vượt quá gốc ngưỡng thì chỉ chấp nhận trả đến gốc ngưỡng
             uint acceptable_payment = loan.credit_left - credit_threshold + estimate_interest;
@@ -409,7 +453,7 @@ contract Bank {
             // Trừ số dư USDC của borrower và cộng số dư USDC cho lender
             doTransferUSDC(msg.sender, loan.lender_public_key, acceptable_payment);
 
-            emit PayLoan(loan_id, msg.sender, current_time, acceptable_payment, amount - acceptable_payment, credit_threshold, loan.credit_left);
+            emit PayLoan(loan_id, msg.sender,loan.lender_public_key, current_time, acceptable_payment, amount - acceptable_payment, credit_threshold, loan.credit_left);
         }
 
         if(loan.credit_left == 0) {
@@ -567,7 +611,7 @@ contract Bank {
         bool is_liquidated,
         uint total_debt_left
     );
-    function checkLiquidation(uint loan_id) public view {
+    function checkLiquidation(uint loan_id) public  {
         // Lấy index khoản vay từ id và kiểm tra hợp lệ
         uint loan_index = loansIndexMap[loan_id];
         require(loan_index != 0, "Invalid loan id");
@@ -583,6 +627,9 @@ contract Bank {
             loan.is_liquidated = true;
             // Tính tổng dư nợ còn lại
             loan.total_debt_left = calPrepayAmount(loan);
+
+            loans[loan_index] = loan;
+            emit CheckLiquidation(loan_id, loan.borrower_public_key, current_time, loan.is_liquidated, loan.total_debt_left);
             return ;
         }
 
@@ -594,8 +641,12 @@ contract Bank {
             loan.is_liquidated = true;
             // Tính tổng dư nợ còn lại
             loan.total_debt_left = total_payment;
+
+            loans[loan_index] = loan;
+            emit CheckLiquidation(loan_id, loan.borrower_public_key, current_time, loan.is_liquidated, loan.total_debt_left);
             return ;
         }
+
     }
 
     event LiquidateLoan(
