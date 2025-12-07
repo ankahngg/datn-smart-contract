@@ -52,3 +52,11 @@ export type CheckLiquidationResult = {
     is_liquidated : boolean,
     total_debt_left : bigint,
 };
+
+export type LiquidateLoanResult = {
+    loan_id : bigint,
+    liquidator: `0x${string}`,
+    timestamp : bigint,
+    amount: bigint,
+    eth_collateral_received : bigint,
+};

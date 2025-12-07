@@ -680,23 +680,23 @@ contract Bank {
             acceptable_amount = loan.total_debt_left;
         }
 
-        uint max_eth_loan_value = loan.eth_collateral_amount * USDC_TO_ETH_RATE * (100 - LIQUIDATION_DISCOUNT_RATE) / 100;
+        uint max_eth_loan_value = loan.eth_collateral_amount * USDC_TO_ETH_RATE * (100 - LIQUIDATION_DISCOUNT_RATE) * 1e6 / 1e18  / 100 ;
         if(acceptable_amount > max_eth_loan_value) {
             acceptable_amount = max_eth_loan_value;
         }
 
         // Tính số dư ETH thế chấp được nhận sau khi chiết khấu
-        uint eth_collateral_to_receive = acceptable_amount * (100 - LIQUIDATION_DISCOUNT_RATE) / 100 / USDC_TO_ETH_RATE;
+        uint eth_collateral_to_receive = acceptable_amount * 100 * 1e18 / (100 - LIQUIDATION_DISCOUNT_RATE)  / USDC_TO_ETH_RATE / 1e6;
 
         // Cập nhật số dư ETH thế chấp của liquidator và khoản vay
         balancesETH[msg.sender] += eth_collateral_to_receive;
         loan.eth_collateral_amount -= eth_collateral_to_receive;
 
-        // Cập nhật số dư nợ còn lại
-        loan.total_debt_left -= acceptable_amount;
-
         // Trừ số dư USDC của liquidator và cộng số dư USDC cho lender
         doTransferUSDC(msg.sender, loan.lender_public_key, acceptable_amount);
+    
+        // Cập nhật số dư nợ còn lại
+        loan.total_debt_left -= acceptable_amount;
 
         emit LiquidateLoan(loan_id, msg.sender, current_time, acceptable_amount, eth_collateral_to_receive);
         
