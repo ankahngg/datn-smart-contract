@@ -9,8 +9,9 @@ import {
   parseUSDC,
 } from "./utils.js";
 import { parseEther, decodeEventLog, parseEventLogs } from "viem";
-import { Loan, LoanApplication, PayLoanResult } from "./models.js";
+import { CheckLiquidationResult, Loan, LoanApplication, PayLoanResult, PrePayLoanResult } from "./models.js";
 import { fail } from "assert";
+import { parse } from "path";
 
 const { viem, networkHelpers } = await hre.network.connect({
   network: "hardhatOp",
@@ -932,9 +933,155 @@ describe("Bank Contract", function () {
         walletClient[2].account.address.toLowerCase()
       );
       expect(payLoanEvent.credit_threshold).equal(parseUSDC("900"));
-      expect
       
+    });
 
+    it("Should pay to threshold correctly", async () => {
+      // Pass time to accrue some interest (1 month)
+      await networkHelpers.time.increase(30 * 24 * 60 * 60);
+      // Pay the loan to threshold
+      const tx = await bank.write.payToThreshold([0n], {
+        account: walletClient[1].account,
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+
+      //check events
+      const eventLogs = parseEventLogs({
+        abi: bank.abi,
+        logs: receipt.logs,
+        eventName: "PayLoan",
+      }) as unknown as { args: PayLoanResult }[];
+      expect(eventLogs.length).to.be.greaterThan(0);
+      const payLoanEvent = eventLogs[0].args;
+      console.log("PayLoan event args:", payLoanEvent);
+      expect(payLoanEvent.loan_id).to.equal(0n);
+      expect(payLoanEvent.borrower.toLowerCase()).to.equal(
+        walletClient[1].account.address.toLowerCase()
+      );
+      expect(payLoanEvent.lender.toLowerCase()).to.equal(
+        walletClient[2].account.address.toLowerCase()
+      );
+      expect(payLoanEvent.credit_threshold).equal(parseUSDC("900"));
+      expect(payLoanEvent.amount).greaterThan(parseUSDC("100"));
+    });
+
+    it("Should Prepay loan correctly", async () => {
+      // Pass time to accrue some interest (1 month)
+      await networkHelpers.time.increase(30 * 24 * 60 * 60);
+      // Prepay the loan
+      const tx = await bank.write.prePayLoan([0n], {
+        account: walletClient[1].account,
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+
+      // //check debug events
+      // const eventDebugLogs = parseEventLogs({
+      //   abi: bank.abi,
+      //   logs: receipt.logs,
+      //   eventName: "Debug",
+      // }) as unknown as { args: { val: bigint } }[];
+      // console.log("Debug :", eventDebugLogs[0].args.val);
+
+      //check events
+      const eventLogs = parseEventLogs({
+        abi: bank.abi,
+        logs: receipt.logs,
+        eventName: "PrePayLoan",
+      }) as unknown as { args: PrePayLoanResult }[];
+      expect(eventLogs.length).to.be.greaterThan(0);
+      const prepayLoanEvent = eventLogs[0].args;
+      console.log("PrepayLoan event args:", prepayLoanEvent);
+      expect(prepayLoanEvent.loan_id).to.equal(0n);
+      expect(prepayLoanEvent.borrower.toLowerCase()).to.equal(
+        walletClient[1].account.address.toLowerCase()
+      );
+      expect(prepayLoanEvent.lender.toLowerCase()).to.equal(
+        walletClient[2].account.address.toLowerCase()
+      );
+      expect(prepayLoanEvent.total_payment).greaterThan(parseUSDC("1000"));
+      expect(prepayLoanEvent.total_payment).lessThan(parseUSDC("1100"));
+      
+      // Check loan is deleted
+      console.log("Verifying loan is deleted after prepay...");
+      const loan = await bank.read.getLoanIndex([0n]);
+      expect(loan).to.equal(0n); // loan should be deleted
+
+      // Verify borrower's USDC balance decreased
+      console.log("Verifying borrower's USDC balance...");
+      const borrowerUSDCBalance = await bank.read.getBalanceUSDC({
+        account: walletClient[1].account,
+      });
+      expect(borrowerUSDCBalance).to.be.lessThan(parseUSDC("10000")); // 10000 initial - interest + fees
+    });
+  });
+
+  describe("Liquidate Loan", () => {
+    beforeEach(async function () {
+      // Setup borrower use walletClient[1]
+      await depositEther(bank, walletClient[1].account, parseEther("2"), publicClient); 
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[1].account,
+        parseUSDC("10000"),
+        publicClient
+      );
+      const durationInMonths: BigInt = 10n;
+      const interestRatePerMonth: BigInt = 5n;
+      const creditAmount = parseUSDC("1000");
+      const ethCollateral = parseEther("1.5");
+      // Create the loan application
+      var tx = await bank.write.createLoanApplication(
+        [durationInMonths, interestRatePerMonth, creditAmount, ethCollateral],
+        {
+          account: walletClient[1].account,
+        }
+      );
+      await publicClient.waitForTransactionReceipt({ hash: tx });
+    });
+    it("Should check liquaidation condition correctly", async () => {  
+      // Setup lender use walletClient[2]
+      await depositUSDC(
+        bank,
+        usdc,
+        walletClient[2].account,
+        parseUSDC("10000"),
+        publicClient
+      );
+      // Apply the loan application
+      var tx = await bank.write.applyLoanApplication([0n], {
+        account: walletClient[2].account,
+      });
+      await publicClient.waitForTransactionReceipt({ hash: tx });
+      
+      // Pass time to accrue some interest (4 months)
+      await networkHelpers.time.increase(6 * 30 * 24 * 60 * 60); // Increase by 4 months    
+      // Check if loan is liquidatable
+      tx = await bank.write.checkLiquidation([0n], {
+        account: walletClient[2].account,
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+
+      // check debug events
+      const eventDebugLogs = parseEventLogs({
+        abi: bank.abi,
+        logs: receipt.logs,
+        eventName: "Debug",
+      }) as unknown as { args: { val: bigint } }[];
+      console.log("Debug :", eventDebugLogs[0].args.val);
+
+      //check events
+      const eventLogs = parseEventLogs({
+        abi: bank.abi,
+        logs: receipt.logs, 
+        eventName: "CheckLiquidation",
+      }) as unknown as { args: CheckLiquidationResult }[];
+      expect(eventLogs.length).to.be.greaterThan(0);
+      const checkLiquidationEvent = eventLogs[0].args;
+      console.log("CheckLiquidation event args:", checkLiquidationEvent);
+      expect(checkLiquidationEvent.loan_id).to.equal(0n);
+      expect(checkLiquidationEvent.is_liquidated).to.equal(true);      
+      expect(checkLiquidationEvent.total_debt_left).greaterThan(parseUSDC("1000"));
     });
   });
 

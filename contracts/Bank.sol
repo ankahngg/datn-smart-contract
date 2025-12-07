@@ -196,7 +196,7 @@ contract Bank {
         require(credit_amount > 0, "Credit amount must be greater than 0");
 
         // kiểm tra credit_amount không vượt quá tỉ lệ LTV
-        uint max_credit_amount = formatETH(eth_collateral_amount) * USDC_TO_ETH_RATE * 1e6* MAX_LOAN_TO_COLLATERAL / 100;
+        uint max_credit_amount = eth_collateral_amount * USDC_TO_ETH_RATE * MAX_LOAN_TO_COLLATERAL * 1e6 /  100 / 1e18;
         require(credit_amount <= max_credit_amount, "Credit amount exceeds max");
         
         // Tạo đơn vay
@@ -393,7 +393,6 @@ contract Bank {
         uint residual_amount,
         uint credit_threshold,
         uint credit_left
-
     );
     function payLoan(uint loan_id, uint amount) public {
         // Kiểm tra loan_index hợp lệ
@@ -467,21 +466,13 @@ contract Bank {
         }
     }
 
-    event PayToThreshold(
-        uint indexed loan_id, 
-        address indexed borrower, 
-        uint timestamp,
-        uint amount,
-        uint credit_threshold,
-        uint credit_left
-    );
     function payToThreshold(uint loan_id) public {
         // Kiểm tra loan_index hợp lệ
         uint loan_index = loansIndexMap[loan_id];
         require(loan_index != 0, "Invalid loan id");
 
         // Lấy khoản vay của borrower
-        Loan memory loan = loans[loan_index];
+        Loan storage loan = loans[loan_index];
 
          // Kiểm tra loan chưa bị thanh lý
         require(loan.is_liquidated == false, "Loan has been liquidated");
@@ -515,22 +506,24 @@ contract Bank {
        // Trừ số dư USDC của borrower và cộng số dư USDC cho lender
         doTransferUSDC(msg.sender, loan.lender_public_key, amount_to_threshold);
 
-        emit PayToThreshold(loan_id, msg.sender, current_time, amount_to_threshold, credit_threshold, loan.credit_left);
+        emit PayLoan(loan_id, msg.sender,loan.lender_public_key, current_time, amount_to_threshold, 0, credit_threshold, loan.credit_left);
     }
 
-    function calPrepayAmount(Loan memory loan) internal view returns (uint) {
+    function calPrepayAmount(Loan memory loan) internal returns (uint,uint) {
         // Kiểm tra thời gian vay chưa kết thúc
         uint current_time = block.timestamp;
+        require(loan.end_timestamp > current_time, "Loan duration has ended");
         uint time_left = loan.end_timestamp - current_time;
-        require(time_left > 0, "Loan duration has ended");
 
         /// STEP1 : Tính số tiền để về gốc ngưỡng
 
         // Tính gốc ngưỡng hiện tại
-        uint credit_threshold = loan.credit_amount / loan.duration_in_months * (time_left / (30 days) + 1);
+        uint month_threshold = time_left / (30 days) + 1;
+        uint credit_threshold = loan.credit_amount * month_threshold / loan.duration_in_months ;
 
         // Tính lãi suất ước tính
         uint estimate_interest = calInterest(loan.credit_left, loan.interest_rate_per_month, current_time - loan.last_payment_timestamp);
+        emit Debug(estimate_interest);
 
         // Tính số tiền cần trả để về ngưỡng
         uint amount_to_threshold = (loan.credit_left - credit_threshold) + estimate_interest;
@@ -539,25 +532,29 @@ contract Bank {
 
         uint totalInterest = 0;
         // Tính lãi gốc ngưỡng 
-        uint threshold_time_left = (loan.end_timestamp - current_time) % (30 days);
+        uint threshold_time_left = (loan.end_timestamp - (month_threshold-1) * 30 days) - current_time;
         totalInterest += calInterest(credit_threshold, loan.interest_rate_per_month, threshold_time_left);
 
         // Tính lãi các tháng còn lại
-        uint months_left = time_left / (30 days);
+        uint months_left = month_threshold - 1;
         // Sử dụng công thức tổng lãi của dãy số cộng
-        totalInterest += loan.credit_amount / loan.duration_in_months * loan.interest_rate_per_month * months_left * (months_left + 1) / 2;
+        totalInterest += credit_threshold * months_left * loan.interest_rate_per_month / 100 / 2;
 
         /// STEP3 : Tính tổng số tiền cần trả để tất toán khoản vay
 
         // Tính tổng số tiền cần trả để tất toán khoản vay
         uint total_payment = (amount_to_threshold + totalInterest + credit_threshold);
+        emit Debug(total_payment);
 
-        return total_payment;
+        return (total_payment,totalInterest);
+
+        // return 0;
     }
 
     event PrePayLoan(
         uint indexed loan_id, 
         address indexed borrower, 
+        address indexed lender,
         uint timestamp,
         uint total_payment
     );
@@ -567,7 +564,7 @@ contract Bank {
         require(loan_index != 0, "Invalid loan id");
 
         // Lấy khoản vay của borrower
-        Loan memory loan = loans[loan_index];
+        Loan storage loan = loans[loan_index];
 
          // Kiểm tra loan chưa bị thanh lý
         require(loan.is_liquidated == false, "Loan has been liquidated");
@@ -577,14 +574,14 @@ contract Bank {
 
         // Kiểm tra thời gian vay chưa kết thúc
         uint current_time = block.timestamp;
-        uint time_left = loan.end_timestamp - current_time;
-        require(time_left > 0, "Loan duration has ended");
+        require(loan.end_timestamp > current_time, "Loan duration has ended");
 
         // Tính tổng số tiền cần trả để tất toán khoản vay + giảm trừ chiết khấu trả sớm
-        uint total_payment = calPrepayAmount(loan) * (100 - PREPAY_DISCOUNT_RATE) / 100;
+        (uint total_payment, uint total_interest) = calPrepayAmount(loan);
+        uint payment = total_payment - (total_interest * PREPAY_DISCOUNT_RATE / 100);
 
         // Kiểm tra có đủ số dư USDC để trả nợ
-        require(balancesUSDC[msg.sender] >= total_payment, "You do not have Insufficient USDC balance to prepay the loan");
+        require(balancesUSDC[msg.sender] >= payment, "You do not have Insufficient USDC balance to prepay the loan");
 
         // Cập nhật số dư nợ còn lại
         loan.credit_left = 0;
@@ -592,14 +589,15 @@ contract Bank {
         loan.last_payment_timestamp = current_time;
 
         // Trừ số dư USDC của borrower và cộng số dư USDC cho lender
-        doTransferUSDC(msg.sender, loan.lender_public_key, total_payment);
+        doTransferUSDC(msg.sender, loan.lender_public_key, payment);
         // Trả lại số dư ETH thế chấp
         balancesETH[loan.borrower_public_key] += loan.eth_collateral_amount;
+
+        emit PrePayLoan(loan_id, msg.sender,loan.lender_public_key, current_time, payment);
 
         // Xóa khoản vay khỏi danh sách 
         deleteLoan(loan.id, loan_index);
 
-        emit PrePayLoan(loan_id, msg.sender, current_time, total_payment);
         emit EndPayLoan(loan_id, msg.sender, current_time);
     }
 
@@ -607,8 +605,10 @@ contract Bank {
     event CheckLiquidation(
         uint indexed loan_id, 
         address indexed borrower, 
+        address indexed lender,
         uint timestamp,
-        bool is_liquidated,
+        uint current_debt,
+        bool is_liquidated, 
         uint total_debt_left
     );
     function checkLiquidation(uint loan_id) public  {
@@ -617,35 +617,37 @@ contract Bank {
         require(loan_index != 0, "Invalid loan id");
        
         // Lấy khoản vay của borrower
-        Loan memory loan = loans[loan_index];
+        Loan storage loan = loans[loan_index];
       
         // Điều kiện thanh lý khoản vay
         // Có thể thanh lý nếu thời gian vay đã kết thúc mà borrower chưa trả nợ
+        (uint total_payment, uint total_interest) = calPrepayAmount(loan);
         uint current_time = block.timestamp;
-        uint time_left = loan.end_timestamp - current_time;
-        if(time_left <= 0 && loan.credit_left > 0) {
-            loan.is_liquidated = true;
-            // Tính tổng dư nợ còn lại
-            loan.total_debt_left = calPrepayAmount(loan);
-
-            loans[loan_index] = loan;
-            emit CheckLiquidation(loan_id, loan.borrower_public_key, current_time, loan.is_liquidated, loan.total_debt_left);
-            return ;
-        }
-
-        // Có thể thanh lý nếu tỷ lệ dư nợ trên giá trị tài sản thế chấp vượt quá giới hạn thanh lý 
-        uint total_payment = calPrepayAmount(loan);
-        uint collateral_value_in_USDC = loan.eth_collateral_amount * USDC_TO_ETH_RATE;
-        uint debt_to_collateral_ratio = total_payment * 100 / collateral_value_in_USDC;
-        if(debt_to_collateral_ratio >= LIQUIDATION_THRESHOLD) {
+        if(loan.end_timestamp < current_time && loan.credit_left > 0) {
             loan.is_liquidated = true;
             // Tính tổng dư nợ còn lại
             loan.total_debt_left = total_payment;
 
             loans[loan_index] = loan;
-            emit CheckLiquidation(loan_id, loan.borrower_public_key, current_time, loan.is_liquidated, loan.total_debt_left);
+            emit CheckLiquidation(loan_id, loan.borrower_public_key,loan.lender_public_key, current_time,total_payment, loan.is_liquidated, loan.total_debt_left);
             return ;
         }
+
+        // Có thể thanh lý nếu tỷ lệ dư nợ trên giá trị tài sản thế chấp vượt quá giới hạn thanh lý 
+        
+        uint collateral_value_in_USDC = loan.eth_collateral_amount * USDC_TO_ETH_RATE * 1e6 / 1e18;
+        // uint debt_to_collateral_ratio = total_payment * 100 / collateral_value_in_USDC;
+        if(total_payment * 100 >= LIQUIDATION_THRESHOLD * collateral_value_in_USDC) {
+            loan.is_liquidated = true;
+            // Tính tổng dư nợ còn lại
+            loan.total_debt_left = total_payment;
+
+            loans[loan_index] = loan;
+            emit CheckLiquidation(loan_id, loan.borrower_public_key,loan.lender_public_key, current_time,total_payment, loan.is_liquidated, loan.total_debt_left);
+            return ;
+        }
+
+        emit CheckLiquidation(loan_id, loan.borrower_public_key,loan.lender_public_key, current_time,total_payment, loan.is_liquidated, loan.total_debt_left);
 
     }
 
@@ -666,7 +668,7 @@ contract Bank {
         require(loan_index != 0, "Invalid loan id");
        
         // Lấy khoản vay của borrower
-        Loan memory loan = loans[loan_index];
+        Loan storage loan = loans[loan_index];
 
         // Kiểm tra khoản vay đã bị thanh lý
         require(loan.is_liquidated == true, "Loan is not eligible for liquidation");
