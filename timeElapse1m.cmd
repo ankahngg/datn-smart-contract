@@ -1,0 +1,1 @@
+npx hardhat run scripts/FakeElapseTime1m.ts

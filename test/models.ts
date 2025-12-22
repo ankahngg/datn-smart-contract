@@ -33,15 +33,10 @@ export type PayLoanResult = {
     residual_amount: bigint,
     credit_threshold : bigint,
     credit_left: bigint,
+    payment_type : string
 };
 
-export type PrePayLoanResult = {
-    loan_id : bigint, 
-    borrower: `0x${string}`,
-    lender: `0x${string}`,
-    timestamp : bigint,
-    total_payment : bigint,
-};
+
 
 export type CheckLiquidationResult = {
     loan_id : bigint,
