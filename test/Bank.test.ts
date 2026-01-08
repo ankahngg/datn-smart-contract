@@ -1034,7 +1034,6 @@ console.log("Allowance:", allowance.toString());
       expect(prepayLoanEvent.amount).lessThan(parseUSDC("1100"));
       expect(prepayLoanEvent.payment_type).to.equal(2n); // prepay
 
-
       // Check loan is deleted
       console.log("Verifying loan is deleted after prepay...");
       const loan = await bank.read.getLoanIndex([0n]);
