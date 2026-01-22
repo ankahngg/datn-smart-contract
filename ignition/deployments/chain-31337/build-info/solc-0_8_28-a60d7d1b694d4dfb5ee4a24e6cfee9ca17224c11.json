@@ -1,0 +1,39 @@
+{
+  "_format": "hh3-sol-build-info-1",
+  "id": "solc-0_8_28-a60d7d1b694d4dfb5ee4a24e6cfee9ca17224c11",
+  "solcVersion": "0.8.28",
+  "solcLongVersion": "0.8.28+commit.7893614a",
+  "userSourceNameMap": {
+    "contracts/MockOracleDeployer.sol": "project/contracts/MockOracleDeployer.sol"
+  },
+  "input": {
+    "language": "Solidity",
+    "settings": {
+      "evmVersion": "cancun",
+      "optimizer": {
+        "enabled": true,
+        "runs": 200
+      },
+      "outputSelection": {
+        "*": {
+          "": [
+            "ast"
+          ],
+          "*": [
+            "abi",
+            "evm.bytecode",
+            "evm.deployedBytecode",
+            "evm.methodIdentifiers",
+            "metadata"
+          ]
+        }
+      },
+      "remappings": []
+    },
+    "sources": {
+      "project/contracts/MockOracleDeployer.sol": {
+        "content": "// SPDX-License-Identifier: MIT\r\npragma solidity ^0.8.20;\r\n\r\ncontract MockOracleDeployer {\r\n    function latestRoundData()\r\n        external\r\n        view\r\n        returns (\r\n            uint80,\r\n            int256,\r\n            uint256,\r\n            uint256,\r\n            uint80\r\n        )\r\n    {\r\n        return (1, 1000e8, block.timestamp, block.timestamp, 1);\r\n    }\r\n}\r\n"
+      }
+    }
+  }
+}

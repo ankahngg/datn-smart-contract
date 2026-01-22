@@ -1,3 +1,3 @@
 @echo off
-npx hardhat ignition deploy ignition/modules/DeployAll.ts --network localhost
+npx hardhat ignition deploy ignition/modules/BankDeployment.ts --network localhost
 pause
