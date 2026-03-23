@@ -203,102 +203,102 @@ describe("Bank Contract", function () {
     });
   });
 
-  describe("USDC Deposits and Withdraw", () => {
-    it("Should allow USDC deposits, withdraw and update balances", async () => {
-      
-      const depositAmount = parseUSDC("1000"); // 1,000 USDC with 6 decimals
-      // Approve USDC transfer
-      console.log("Approving USDC transfer...");
-      const approveTx = await usdc.write.approve(
-        [bank.address, depositAmount],
-        {
+    describe("USDC Deposits and Withdraw", () => {
+      it("Should allow USDC deposits, withdraw and update balances", async () => {
+        
+        const depositAmount = parseUSDC("1000"); // 1,000 USDC with 6 decimals
+        // Approve USDC transfer
+        console.log("Approving USDC transfer...");
+        const approveTx = await usdc.write.approve(
+          [bank.address, depositAmount],
+          {
+            account: walletClient[0].account,
+          }
+        );
+        await publicClient.waitForTransactionReceipt({ hash: approveTx });
+
+        const allowance = await usdc.read.allowance([
+    walletClient[0].account.address,
+    bank.address,
+  ]);
+
+  console.log("Allowance:", allowance.toString());
+
+        // Deposit USDC
+        console.log("Depositing USDC...");
+        const depositTx = await bank.write.depositUSDC([depositAmount], {
           account: walletClient[0].account,
-        }
-      );
-      await publicClient.waitForTransactionReceipt({ hash: approveTx });
+        });
+        
+        await publicClient.waitForTransactionReceipt({ hash: depositTx });
+        console.log("Checking USDC balance in Bank...");
+        let balance = await bank.read.balancesUSDC([
+          walletClient[0].account.address,
+        ]);
+        expect(balance).to.equal(depositAmount);
 
-      const allowance = await usdc.read.allowance([
-  walletClient[0].account.address,
-  bank.address,
-]);
-
-console.log("Allowance:", allowance.toString());
-
-      // Deposit USDC
-      console.log("Depositing USDC...");
-      const depositTx = await bank.write.depositUSDC([depositAmount], {
-        account: walletClient[0].account,
+        // Withdraw 500 USDC
+        const withdrawAmount = parseUSDC("500");
+        const withdrawTx = await bank.write.withdrawUSDC([withdrawAmount], {
+          account: walletClient[0].account,
+        });
+        await publicClient.waitForTransactionReceipt({ hash: withdrawTx });
+        balance = await bank.read.balancesUSDC([walletClient[0].account.address]);
+        expect(balance).to.equal(depositAmount - withdrawAmount);
       });
-      
-      await publicClient.waitForTransactionReceipt({ hash: depositTx });
-      console.log("Checking USDC balance in Bank...");
-      let balance = await bank.read.balancesUSDC([
-        walletClient[0].account.address,
-      ]);
-      expect(balance).to.equal(depositAmount);
 
-      // Withdraw 500 USDC
-      const withdrawAmount = parseUSDC("500");
-      const withdrawTx = await bank.write.withdrawUSDC([withdrawAmount], {
-        account: walletClient[0].account,
-      });
-      await publicClient.waitForTransactionReceipt({ hash: withdrawTx });
-      balance = await bank.read.balancesUSDC([walletClient[0].account.address]);
-      expect(balance).to.equal(depositAmount - withdrawAmount);
-    });
-
-    it("Should accumulate multiple USDC deposits and withdraws", async () => {
-      // First Deposit 1000 USDC
-      const firstDeposit = parseUSDC("1000");
-      const approveTx1 = await usdc.write.approve(
-        [bank.address, firstDeposit],
-        {
+      it("Should accumulate multiple USDC deposits and withdraws", async () => {
+        // First Deposit 1000 USDC
+        const firstDeposit = parseUSDC("1000");
+        const approveTx1 = await usdc.write.approve(
+          [bank.address, firstDeposit],
+          {
+            account: walletClient[1].account,
+          }
+        );
+        await publicClient.waitForTransactionReceipt({ hash: approveTx1 });
+        const tx1 = await bank.write.depositUSDC([firstDeposit], {
           account: walletClient[1].account,
-        }
-      );
-      await publicClient.waitForTransactionReceipt({ hash: approveTx1 });
-      const tx1 = await bank.write.depositUSDC([firstDeposit], {
-        account: walletClient[1].account,
-      });
-      await publicClient.waitForTransactionReceipt({ hash: tx1 });
+        });
+        await publicClient.waitForTransactionReceipt({ hash: tx1 });
 
-      // Second Deposit 2000 USDC
-      const secondDeposit = parseUSDC("2000");
-      const approveTx2 = await usdc.write.approve(
-        [bank.address, secondDeposit],
-        {
+        // Second Deposit 2000 USDC
+        const secondDeposit = parseUSDC("2000");
+        const approveTx2 = await usdc.write.approve(
+          [bank.address, secondDeposit],
+          {
+            account: walletClient[1].account,
+          }
+        );
+        await publicClient.waitForTransactionReceipt({ hash: approveTx2 });
+        const tx2 = await bank.write.depositUSDC([secondDeposit], {
           account: walletClient[1].account,
-        }
-      );
-      await publicClient.waitForTransactionReceipt({ hash: approveTx2 });
-      const tx2 = await bank.write.depositUSDC([secondDeposit], {
-        account: walletClient[1].account,
+        });
+        await publicClient.waitForTransactionReceipt({ hash: tx2 });
+
+        // Check total balance
+        const balance = await bank.read.balancesUSDC([
+          walletClient[1].account.address,
+        ]);
+        expect(balance).to.equal(firstDeposit + secondDeposit);
+
+        // Withdraw 2500 USDC
+        const withdrawAmount = parseUSDC("2500");
+        const withdrawTx = await bank.write.withdrawUSDC([withdrawAmount], {
+          account: walletClient[1].account,
+        });
+        await publicClient.waitForTransactionReceipt({ hash: withdrawTx });
+
+        // Check final balance
+        const finalBalance = await bank.read.balancesUSDC([
+          walletClient[1].account.address,
+        ]);
+        expect(finalBalance).to.equal(
+          firstDeposit + secondDeposit - withdrawAmount
+        );
       });
-      await publicClient.waitForTransactionReceipt({ hash: tx2 });
-
-      // Check total balance
-      const balance = await bank.read.balancesUSDC([
-        walletClient[1].account.address,
-      ]);
-      expect(balance).to.equal(firstDeposit + secondDeposit);
-
-      // Withdraw 2500 USDC
-      const withdrawAmount = parseUSDC("2500");
-      const withdrawTx = await bank.write.withdrawUSDC([withdrawAmount], {
-        account: walletClient[1].account,
-      });
-      await publicClient.waitForTransactionReceipt({ hash: withdrawTx });
-
-      // Check final balance
-      const finalBalance = await bank.read.balancesUSDC([
-        walletClient[1].account.address,
-      ]);
-      expect(finalBalance).to.equal(
-        firstDeposit + secondDeposit - withdrawAmount
-      );
+    
     });
-  
-  });
 
   describe("Loan Application", () => {
     it("Should create a loan application and store it correctly", async () => {

@@ -1,7 +1,7 @@
 import { buildModule } from "@nomicfoundation/hardhat-ignition/modules";
 import MockOracleDeployer from "./MockOracleDeployer.js";
 import USDCModule from "./MockUSDCDeployment.js";
-
+import dotenv from "dotenv";
 const BankModule = buildModule("BankModule", (m) => {
   // deploy Bank contract
 
@@ -18,15 +18,27 @@ const BankModule = buildModule("BankModule", (m) => {
   // 0x196046C025db8FcA5B9B8C692aB693aAf2a68e9f
   // 0x24e67e176BDb0865FCeB19d7B27B8301336edb9a
 
-  // const { oracle } = m.useModule(MockOracleDeployer);
-  // const {usdc} = m.useModule(USDCModule);
+  dotenv.config();
 
-  const usdc = "0xB7DC5337595AB552519fCd65E97fA19DD30b4e41"
-  const oracle = "0x694AA1769357215DE4FAC081bf1f309aDC325306"
-  
-  const bank = m.contract("Bank", [oracle,usdc]);
+  if (!process.env.DEV_MODE || process.env.DEV_MODE === "true") {
+    console.log("Running in development mode. Deploying to local network...");
+    
+      const {oracle} = m.useModule(MockOracleDeployer);
+      const {usdc} = m.useModule(USDCModule);
 
-  return { bank };
+      const bank = m.contract("Bank", [oracle,usdc]);
+    
+      return { bank };
+  }
+  else {
+    console.log("Running in production mode. Deploying to Sepolia...");
+    const usdc = "0xB7DC5337595AB552519fCd65E97fA19DD30b4e41"
+    const oracle = "0x694AA1769357215DE4FAC081bf1f309aDC325306"
+
+    const bank = m.contract("Bank", [oracle,usdc]);
+    
+    return { bank };
+  }
 });
 
 export default BankModule;
