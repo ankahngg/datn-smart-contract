@@ -6,8 +6,11 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "./BankNFT.sol";
 
-contract Bank2 is IERC721Receiver {
+
+contract Bank2 is IERC721Receiver, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     // Lưu trữ số dư USDC (Coin tự phát hành) của mỗi người dùng
@@ -67,7 +70,6 @@ contract Bank2 is IERC721Receiver {
     struct Loan {
         uint id;
         address borrower;
-        address lender;
         uint loanApplicationId;
         uint loanOfferId;
         uint startTime;
@@ -93,32 +95,34 @@ contract Bank2 is IERC721Receiver {
     mapping(uint => Auction) public auctions;
 
     AggregatorV3Interface public priceFeed;
-    address public bankNFTAddress;
+    BankNFT public bankNFT;
     IERC20 public usdcToken;
     address public owner;
 
     constructor(address priceFeedAddress, address usdcAddress, address bankNFTAddress) {
-        owner = msg.sender;
+        owner = msg.sender; 
         // 0x5FbDB2315678afecb367f032d93F642f64180aa3 - address test
         // 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512 - address local hardhat
         // 0xB7DC5337595AB552519fCd65E97fA19DD30b4e41; Địa chỉ hợp đồng USDC trên mạng Sepolia
         usdcToken = IERC20(usdcAddress); // Địa chỉ hợp đồng USDC trên mạng chính Ethereum
         priceFeed = AggregatorV3Interface(priceFeedAddress); // Chainlink ETH/USD Sepolia
-        bankNFTAddress = bankNFTAddress;
+        bankNFT = BankNFT(bankNFTAddress); // Địa chỉ hợp đồng BankNFT
     }
 
     event DepositUSDC(address indexed user, uint amount, uint timestamp);
 
-    function depositUSDC(uint amount) external {
+    function depositUSDC(uint amount) external nonReentrant {
         require(amount > 0, "Invalid amount");
-        // User phải approve trước khi gọi hàm này
+        uint beforeBalance = usdcToken.balanceOf(address(this));
         usdcToken.safeTransferFrom(msg.sender, address(this), amount);
-        balancesUSDC[msg.sender] += amount;
-        emit DepositUSDC(msg.sender, amount, block.timestamp);
+        uint received = usdcToken.balanceOf(address(this)) - beforeBalance;
+        balancesUSDC[msg.sender] += received;
+        emit DepositUSDC(msg.sender, received, block.timestamp);
     }
 
+
     event WithdrawUSDC(address indexed user, uint amount, uint timestamp);
-    function withdrawUSDC(uint amount) external {
+    function withdrawUSDC(uint amount) external nonReentrant {
         require(amount > 0, "Invalid amount");
         require(balancesUSDC[msg.sender] >= amount, "Not enough balance");
         balancesUSDC[msg.sender] -= amount;
@@ -127,16 +131,14 @@ contract Bank2 is IERC721Receiver {
     }
 
     event DepositEther(address indexed user, uint amount, uint timestamp);
-
-    function depositEther() external payable {
+    function depositEther() external payable  {
         require(msg.value > 0, "Invalid amount");
         balancesETH[msg.sender] += msg.value;
         emit DepositEther(msg.sender, msg.value, block.timestamp);
     }
 
     event WithdrawEther(address indexed user, uint amount, uint timestamp);
-
-    function withdrawEther(uint256 amount) external {
+    function withdrawEther(uint256 amount) external nonReentrant{
         require(amount > 0, "Invalid amount");
         require(balancesETH[msg.sender] >= amount, "Not enough balance");
 
@@ -161,7 +163,6 @@ contract Bank2 is IERC721Receiver {
 
     function depositNFT(address nftAddress, uint tokenId) external {
         // Hàm này cho phép người dùng gửi NFT vào làm tài sản thế chấp
-
         bytes32 key = keccak256(abi.encode(nftAddress, tokenId, msg.sender));
 
         pendingDeposits[key] = true;
@@ -175,10 +176,10 @@ contract Bank2 is IERC721Receiver {
 
     event DepositNFT(address owner, address indexed nftAddress, uint256 tokenId, uint nftId, uint timestamp);
     function onERC721Received(
-        address operator,
+        address /* operator */,
         address from,
         uint256 tokenId,
-        bytes calldata data
+        bytes calldata /* data */
     ) external returns (bytes4) {
         bytes32 key = keccak256(abi.encode(msg.sender, tokenId, from));
         
@@ -200,7 +201,7 @@ contract Bank2 is IERC721Receiver {
     }
 
     event WithdrawNFT(address indexed user,uint256 nftId, address indexed nftAddress, uint256 tokenId, uint timestamp);
-    function withdrawNFT(uint nftId) external {
+    function withdrawNFT(uint nftId) external nonReentrant{
         // Hàm này cho phép người dùng rút NFT đã gửi vào
 
         require(userNFTs[nftId].nftAddress != address(0), "NFT does not exist");
@@ -249,38 +250,41 @@ contract Bank2 is IERC721Receiver {
         return amount / 1e18;
     }
 
-    event CollectFees(address indexed payer, uint amount);
+    event CollectFees(address indexed payer, uint amount, uint timestamp);
 
     function collectFees(address payer) internal {
         // Hàm này có thể được sử dụng để thu phí từ các giao dịch
         balancesUSDC[payer] -= parseUSDC(1); // Giả sử phí là 1 USDC
         balancesUSDC[owner] += parseUSDC(1);
-        emit CollectFees(payer, 1);
+        emit CollectFees(payer, 1, block.timestamp);
     }
 
     event CreateLoanApplication(
         uint indexed applicationId,
         address indexed borrower,
         CollateralType collateralType,
-        uint256 collateralAmount,
-        uint256 nftId
+        uint collateralAmount,
+        uint nftId,
+        LoanApplicationStatus status,
+        uint timestamp
     );
     event CreateLoanOffer(
         uint indexed offerId,
         uint indexed applicationId,
         address indexed lender,
-        uint256 loanAmount,
-        uint256 interestRate,
-        uint256 duration
+        uint loanAmount,
+        uint interestRate,
+        uint duration,
+        uint timestamp
     );
 
     function createLoanApplication(
         CollateralType collateralType,
-        uint256 collateralAmount,
-        uint256 nftId,
-        uint256 loanAmount,
-        uint256 interestRate,
-        uint256 duration
+        uint collateralAmount,
+        uint nftId,
+        uint loanAmount,
+        uint interestRate,
+        uint duration
     ) external {
         // Kiểm tra loại tài sản thế chấp và xác thực thông tin tương ứng
         if (collateralType == CollateralType.ETH) {
@@ -347,7 +351,9 @@ contract Bank2 is IERC721Receiver {
             msg.sender,
             collateralType,
             collateralAmount,
-            nftId
+            nftId,
+            LoanApplicationStatus.PENDING,
+            block.timestamp
         );
 
         emit CreateLoanOffer(
@@ -356,11 +362,12 @@ contract Bank2 is IERC721Receiver {
             msg.sender,
             loanAmount,
             interestRate,
-            duration
+            duration,
+            block.timestamp
         );
     }
 
-    event CancelLoanApplication(uint indexed applicationId);
+    event CancelLoanApplication(uint indexed applicationId, address indexed borrower, uint timestamp);
 
     function cancelLoanApplication(uint applicationId) external {
         LoanApplication storage application = loanApplications[applicationId];
@@ -385,7 +392,7 @@ contract Bank2 is IERC721Receiver {
 
         // Đánh dấu hồ sơ vay là đã hủy
         application.status = LoanApplicationStatus.CANCELLED;
-        emit CancelLoanApplication(applicationId);
+        emit CancelLoanApplication(applicationId, msg.sender, block.timestamp);
     }
 
     function createLoanOffer(
@@ -434,11 +441,12 @@ contract Bank2 is IERC721Receiver {
             msg.sender,
             loanAmount,
             interestRate,
-            duration
+            duration,
+            block.timestamp
         );
     }
 
-    event CancelLoanOffer(uint indexed offerId);
+    event CancelLoanOffer(uint indexed offerId, address indexed lender, uint timestamp);
 
     function cancelLoanOffer(uint offerId) external {
         LoanOffer storage offer = loanOffers[offerId];
@@ -455,19 +463,22 @@ contract Bank2 is IERC721Receiver {
 
         // Đánh dấu offer là đã xóa
         offer.isDeleted = true;
-        emit CancelLoanOffer(offerId);
+        emit CancelLoanOffer(offerId, msg.sender, block.timestamp);
     }
 
-    event ApplyLoanApplication(
-        uint indexed offerId,
-        uint indexed applicationId,
+    event ApplyLoanApplication (
+        uint offerId,
+        uint applicationId,
+        uint indexed loanId, 
         address indexed borrower,
-        address lender,
-        uint256 loanAmount
+        address lender, 
+        uint256 loanAmount,
+        LoanStatus loanStatus,
+        uint timestamp
     );
 
     function applyLoanApplication(uint offerId) external {
-        LoanOffer memory offer = loanOffers[offerId];
+        LoanOffer storage offer = loanOffers[offerId];
         require(offer.id != 0, "Offer does not exist");
         require(offer.isDeleted == false, "Offer is already deleted");
 
@@ -495,7 +506,6 @@ contract Bank2 is IERC721Receiver {
             loans[loanIdCounter] = Loan({
                 id: loanIdCounter,
                 borrower: application.borrower,
-                lender: offer.lender,
                 loanApplicationId: application.id,
                 loanOfferId: offer.id,
                 startTime: block.timestamp,
@@ -503,11 +513,17 @@ contract Bank2 is IERC721Receiver {
                 amountPaid: 0,
                 status: LoanStatus.ACTIVE
             });
+            
+            // Mint NFT đại diện cho khoản vay
+            // NFT ID sẽ được gán bằng với loanId để dễ quản lý
+            // Người cho vay là offer.lender
+            bankNFT.mint(offer.lender, loanIdCounter);
 
             // Kích hoạt hồ sơ vay
             application.status = LoanApplicationStatus.ACTIVE;
 
             // Chuyển tiền vay từ offer sang borrower
+            // Vì người tạo offer đã bị trừ tiền khi tạo offer, nên ở đây chỉ cần cộng tiền cho borrower mà không cần trừ tiền của offer nữa
             balancesUSDC[application.borrower] += offer.loanAmount;
             // Delete offer sau khi đã được apply
             offer.isDeleted = true;
@@ -515,9 +531,12 @@ contract Bank2 is IERC721Receiver {
             emit ApplyLoanApplication(
                 offerId,
                 application.id,
+                loanIdCounter,
                 application.borrower,
                 offer.lender,
-                offer.loanAmount
+                offer.loanAmount,
+                LoanStatus.ACTIVE,
+                block.timestamp
             );
         } else {
             // Nếu người apply không phải là người tạo hồ sơ vay, thì chỉ có thể apply offer vay của người tạo hồ sơ vay
@@ -540,7 +559,6 @@ contract Bank2 is IERC721Receiver {
             loans[loanIdCounter] = Loan({
                 id: loanIdCounter,
                 borrower: application.borrower,
-                lender: msg.sender,
                 loanApplicationId: application.id,
                 loanOfferId: offer.id,
                 startTime: block.timestamp,
@@ -548,6 +566,11 @@ contract Bank2 is IERC721Receiver {
                 amountPaid: 0,
                 status: LoanStatus.ACTIVE
             });
+
+            // Mint NFT đại diện cho khoản vay
+            // NFT ID sẽ được gán bằng với loanId để dễ quản lý
+            // Người cho vay là msg.sender
+            bankNFT.mint(msg.sender, loanIdCounter);
 
             // Kích hoạt hồ sơ vay
             application.status = LoanApplicationStatus.ACTIVE;
@@ -559,9 +582,12 @@ contract Bank2 is IERC721Receiver {
             emit ApplyLoanApplication(
                 offerId,
                 application.id,
+                loanIdCounter,
                 application.borrower,
                 msg.sender,
-                offer.loanAmount
+                offer.loanAmount,
+                LoanStatus.ACTIVE,
+                block.timestamp
             );
         }
     }
@@ -569,11 +595,11 @@ contract Bank2 is IERC721Receiver {
     event PayLoan(
         uint indexed loanId,
         address indexed borrower,
-        address lender,
+        address indexed lender,
         uint256 amount,
         uint256 amountPaid,
         uint256 totalAmountHaveToPay,
-        LoanStatus loanStatus
+        uint timestamp
     );
 
     function payLoan(uint loanId, uint amount) external {
@@ -593,30 +619,34 @@ contract Bank2 is IERC721Receiver {
 
         // Trừ số dư USDC của borrower
         balancesUSDC[msg.sender] -= amount;
+
         // Cộng số dư USDC cho lender
-        balancesUSDC[loan.lender] += amount;
+        address lender = bankNFT.ownerOf(loanId);
+        balancesUSDC[lender] += amount;
+
         // Cập nhật số tiền đã trả cho khoản vay
         loan.amountPaid += amount;
 
         emit PayLoan(
             loanId,
             msg.sender,
-            loan.lender,
+            lender,
             amount,
             loan.amountPaid,
             loan.amountHaveToPay,
-            loan.status
+            block.timestamp
         );
     }
 
     event EndLoan(
         uint indexed loanId, 
         address indexed borrower, 
-        address lender, 
-        uint256 amountPaid, 
-        uint256 amountHaveToPay, 
-        uint256 remainingDebt,
-        LoanStatus loanStatus
+        address indexed lender, 
+        uint amountPaid, 
+        uint amountHaveToPay, 
+        uint remainingDebt,
+        LoanStatus loanStatus,
+        uint timestamp
     );
     function endLoan(uint loanId) external {
         Loan storage loan = loans[loanId];
@@ -636,8 +666,11 @@ contract Bank2 is IERC721Receiver {
             );
             // Trừ số dư USDC của borrower
             balancesUSDC[msg.sender] -= remainingDebt;
+
             // Cộng số dư USDC cho lender
-            balancesUSDC[loan.lender] += remainingDebt;
+            address lender = bankNFT.ownerOf(loanId);
+            balancesUSDC[lender] += remainingDebt;
+            
             // Cập nhật số tiền đã trả cho khoản vay
             loan.amountPaid += remainingDebt;
         }
@@ -655,22 +688,27 @@ contract Bank2 is IERC721Receiver {
         
         // Đánh dấu khoản vay là đã thanh toán xong
         loan.status = LoanStatus.PAID;
-
+        // Burn NFT đại diện cho khoản vay
+        
         emit EndLoan(
             loanId,
             msg.sender,
-            loan.lender,
+            bankNFT.ownerOf(loanId),
             loan.amountPaid,
             loan.amountHaveToPay,
             remainingDebt,
-            loan.status
+            loan.status,
+            block.timestamp
         );
+
+        bankNFT.burn(loanId);
     }
 
     event StartAuction(
         uint indexed loanId,
         uint indexed auctionId,
-        uint startPrice
+        uint startPrice,
+        uint timestamp
     );
 
     function startAuction(uint loanId) external {
@@ -712,14 +750,15 @@ contract Bank2 is IERC721Receiver {
         // Đánh dấu khoản vay là đang đấu giá
         loans[loanId].status = LoanStatus.AUCTION;
 
-        emit StartAuction(loanId, auctionIdCounter, startPrice);
+        emit StartAuction(loanId, auctionIdCounter, startPrice, block.timestamp);
     }
 
     event Bid(
         uint indexed auctionId,
         address indexed bidder,
         uint bidAmount,
-        uint endTime
+        uint endTime,
+        uint timestamp
     );
 
     function bid(uint auctionId, uint bidAmount) external {
@@ -757,13 +796,14 @@ contract Bank2 is IERC721Receiver {
         if (auction.endTime - block.timestamp < 10 minutes)
             auction.endTime += 10 minutes;
 
-        emit Bid(auctionId, msg.sender, bidAmount, auction.endTime);
+        emit Bid(auctionId, msg.sender, bidAmount, auction.endTime, block.timestamp);
     }
 
     event FinalizeAuction(
         uint indexed auctionId,
         address winner,
-        uint winningBid
+        uint winningBid,
+        uint timestamp
     );
 
     function finalizeAuction(uint auctionId) external {
@@ -787,6 +827,9 @@ contract Bank2 is IERC721Receiver {
         ];
         NFT storage collateralNFT = userNFTs[application.nftId];
 
+        // Lấy lender từ NFT đại diện cho khoản vay
+        address lender = bankNFT.ownerOf(loan.id);
+
         if (auction.highestBidder != address(0)) {
             // Nếu có người đặt giá thì chuyển tài sản thế chấp cho người đó và trả tiền cho lender
             if (application.collateralType == CollateralType.ETH) {
@@ -795,7 +838,7 @@ contract Bank2 is IERC721Receiver {
 
                 uint debt = loan.amountHaveToPay - loan.amountPaid;
                 // Trả tiền nợ cho lender
-                balancesUSDC[loan.lender] += debt;
+                balancesUSDC[lender] += debt;
                 // Trả lại phần tiền thừa (nếu có) cho người chiến thắng
                 if (auction.highestBid > debt) {
                     balancesUSDC[auction.highestBidder] += (auction.highestBid - debt);
@@ -809,10 +852,10 @@ contract Bank2 is IERC721Receiver {
             // Nếu không có ai đặt giá, thì phải đưa tài sản thế chấp cho lender
             if (application.collateralType == CollateralType.ETH) {
                 // Chuyển ETH thế chấp cho lender
-                balancesETH[loan.lender] += application.collateralAmount;
+                balancesETH[lender] += application.collateralAmount;
             } else if (application.collateralType == CollateralType.NFT) {
                 // Chuyển NFT thế chấp cho lender
-                collateralNFT.owner = loan.lender;
+                collateralNFT.owner = lender;
                 collateralNFT.isLocked = false; // Mở khóa NFT để lender có thể rút ra
             }
         }
@@ -823,7 +866,138 @@ contract Bank2 is IERC721Receiver {
         emit FinalizeAuction(
             auctionId,
             auction.highestBidder,
-            auction.highestBid
+            auction.highestBid,
+            block.timestamp
         );
+    }
+
+    enum LoanTransferApplicationStatus {
+        PENDING,
+        ACCEPTED,
+        CANCELLED
+    }
+
+    struct LoanTransferApplication {
+        uint id;
+        uint loanId;
+        address seller;
+        uint price;
+        uint256 createdAt;
+        LoanTransferApplicationStatus status;
+    }
+
+    uint public loanTransferApplicationIdCounter;
+    mapping(uint => LoanTransferApplication) public loanTransferApplications;
+
+    event CreateLoanTransferApplication(
+        uint indexed applicationId,
+        uint indexed loanId,
+        address indexed seller,
+        uint price,
+        LoanTransferApplicationStatus status,
+        uint timestamp
+    );
+    function createLoanTransferApplication(uint loanId, uint price) external {
+        // Hàm này cho phép người đang là lender của khoản vay tạo một hồ sơ bán khoản vay đó cho người khác với giá được định trước
+
+        require(loans[loanId].id != 0, "Loan does not exist");
+        require(
+            loans[loanId].status == LoanStatus.ACTIVE,
+            "Only active loan can be transferred"
+        );
+        address currentLender = bankNFT.ownerOf(loanId);
+        // Kiểm tra xem sender có phải là lender hiện tại của khoản vay không
+        require(
+            currentLender == msg.sender,
+            "Only current lender can create transfer application for this loan"
+        );
+
+        require(price > 0, "Invalid price");
+
+        loanTransferApplicationIdCounter++;
+        loanTransferApplications[loanTransferApplicationIdCounter] = LoanTransferApplication({
+            id: loanTransferApplicationIdCounter,
+            loanId: loanId,
+            seller: currentLender,
+            price: price,
+            createdAt: block.timestamp,
+            status: LoanTransferApplicationStatus.PENDING
+        });
+        
+        emit CreateLoanTransferApplication(
+            loanTransferApplicationIdCounter,
+            loanId,
+            currentLender,
+            price,
+            LoanTransferApplicationStatus.PENDING,
+            block.timestamp
+        );
+    }
+
+    event AcceptLoanTransferApplication(
+        uint indexed applicationId,
+        uint indexed loanId,
+        address indexed buyer,
+        address seller,
+        uint price,
+        LoanTransferApplicationStatus status,
+        uint timestamp
+    );
+    function acceptLoanTransferApplication(uint applicationId) external {
+        // Hàm này cho phép người khác chấp nhận hồ sơ bán khoản vay để trở thành lender mới của khoản vay đó
+
+        LoanTransferApplication storage application = loanTransferApplications[applicationId];
+        require(application.id != 0, "Application does not exist");
+        
+        require(
+            application.status == LoanTransferApplicationStatus.PENDING,
+            "Only pending application can be accepted"
+        );
+
+        Loan storage loan = loans[application.loanId];
+
+        // Người chấp nhận hồ sơ bán phải có đủ số dư USDC để trả tiền cho người bán
+        require(
+            balancesUSDC[msg.sender] >= application.price,
+            "Not enough USDC balance to accept this transfer application"
+        );
+
+        // Trừ số dư USDC của người chấp nhận hồ sơ bán
+        balancesUSDC[msg.sender] -= application.price;
+        // Cộng số dư USDC cho người bán
+        balancesUSDC[application.seller] += application.price;
+
+        // Chuyển quyền sở hữu NFT đại diện cho khoản vay sang người chấp nhận hồ sơ bán
+        bankNFT.safeTransferFrom(application.seller, msg.sender, loan.id);
+
+        // Đánh dấu hồ sơ bán là đã được chấp nhận
+        application.status = LoanTransferApplicationStatus.ACCEPTED;
+
+        emit AcceptLoanTransferApplication(
+            applicationId,
+            application.loanId,
+            msg.sender,
+            application.seller,
+            application.price,
+            LoanTransferApplicationStatus.ACCEPTED,
+            block.timestamp
+        );
+    }
+
+    event CancelLoanTransferApplication(uint indexed applicationId, address indexed seller, uint timestamp);
+    function cancelLoanTransferApplication(uint applicationId) external {
+        // Hàm này cho phép người tạo hồ sơ bán hủy hồ sơ đó nếu chưa có ai chấp nhận
+
+        LoanTransferApplication storage application = loanTransferApplications[applicationId];
+        require(application.id != 0, "Application does not exist");
+        require(
+            application.status == LoanTransferApplicationStatus.PENDING,
+            "Only pending application can be cancelled"
+        );
+        require(application.seller == msg.sender, "Only seller can cancel this transfer application");
+
+        emit CancelLoanTransferApplication(applicationId, msg.sender, block.timestamp);
+
+        delete loanTransferApplications[applicationId];
     }
 }
