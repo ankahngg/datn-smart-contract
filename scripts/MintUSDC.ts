@@ -15,13 +15,13 @@ async function main() {
 
     const mockUSDC = await viem.getContractAt(
         "MockUSDC",
-        "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"
+        "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9"
     );
     console.log("Connect to MockUSDC:", mockUSDC.address);
 
     // Mint USDC
     const mintUSDC = await walletClient.writeContract({
-        address: "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
+        address: "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
         abi: mockUSDC.abi,
         functionName: "mint",
         args: ["0xdf3e18d64bc6a983f673ab319ccae4f1a57c7097", BigInt(10000 * 10 ** 6)], // mint 10000 USDC to the specified address
@@ -41,7 +41,7 @@ async function main() {
     console.log("New 0xdf3e18d64bc6a983f673ab319ccae4f1a57c7097 balance:", balance.toString());
 
     const mintUSDC2 = await walletClient.writeContract({
-        address: "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
+        address: "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
         abi: mockUSDC.abi,
         functionName: "mint",
         args: ["0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266", BigInt(10000 * 10 ** 6)], // mint 10000 USDC to the specified address

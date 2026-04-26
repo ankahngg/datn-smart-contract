@@ -55,6 +55,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
         uint256 loanAmount;
         uint256 interestRate; // in percentage by month
         uint256 duration; // in months
+        uint256 totalAmountHaveToPay;
         uint256 createdAt;
         bool isDeleted;
     }
@@ -275,6 +276,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
         uint loanAmount,
         uint interestRate,
         uint duration,
+        uint totalAmountHaveToPay,
         uint timestamp
     );
 
@@ -321,6 +323,9 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
             revert("Invalid collateral type");
         }
 
+        uint256 totalOwed = loanAmount +
+                ((loanAmount * interestRate * duration) / 100);
+
         // Tạo hồ sơ vay mới
         loanApplicationIdCounter++;
         loanApplications[loanApplicationIdCounter] = LoanApplication({
@@ -342,6 +347,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
             loanAmount: loanAmount,
             interestRate: interestRate,
             duration: duration,
+            totalAmountHaveToPay: totalOwed,
             createdAt: block.timestamp,
             isDeleted: false
         });
@@ -363,6 +369,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
             loanAmount,
             interestRate,
             duration,
+            totalOwed,
             block.timestamp
         );
     }
@@ -422,6 +429,9 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
             balancesUSDC[msg.sender] -= loanAmount;
         }
 
+        uint256 totalOwed = loanAmount +
+                ((loanAmount * interestRate * duration) / 100);
+
         // Tạo đề nghị vay mới dựa trên hồ sơ vay
         loanOfferIdCounter++;
         loanOffers[loanOfferIdCounter] = LoanOffer({
@@ -431,6 +441,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
             loanAmount: loanAmount,
             interestRate: interestRate,
             duration: duration,
+            totalAmountHaveToPay: totalOwed,
             createdAt: block.timestamp,
             isDeleted: false
         });
@@ -442,6 +453,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
             loanAmount,
             interestRate,
             duration,
+            totalOwed,
             block.timestamp
         );
     }
@@ -473,6 +485,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
         address indexed borrower,
         address lender, 
         uint256 loanAmount,
+        uint amountHaveToPay,
         LoanStatus loanStatus,
         uint timestamp
     );
@@ -495,12 +508,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
                 offer.lender != msg.sender,
                 "You can only apply to offers created by other lenders"
             );
-
-            // Tinh toán số tiền phải trả (gốc + lãi)
-            uint256 totalOwed = offer.loanAmount +
-                ((offer.loanAmount * offer.interestRate * offer.duration) /
-                    100);
-
+            
             // Tạo khoản vay mới
             loanIdCounter++;
             loans[loanIdCounter] = Loan({
@@ -509,7 +517,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
                 loanApplicationId: application.id,
                 loanOfferId: offer.id,
                 startTime: block.timestamp,
-                amountHaveToPay: totalOwed,
+                amountHaveToPay: offer.totalAmountHaveToPay,
                 amountPaid: 0,
                 status: LoanStatus.ACTIVE
             });
@@ -535,6 +543,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
                 application.borrower,
                 offer.lender,
                 offer.loanAmount,
+                offer.totalAmountHaveToPay,
                 LoanStatus.ACTIVE,
                 block.timestamp
             );
@@ -586,6 +595,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
                 application.borrower,
                 msg.sender,
                 offer.loanAmount,
+                totalOwed,
                 LoanStatus.ACTIVE,
                 block.timestamp
             );
@@ -708,6 +718,8 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
         uint indexed loanId,
         uint indexed auctionId,
         uint startPrice,
+        uint startTime,
+        uint endTime,
         uint timestamp
     );
 
@@ -750,7 +762,14 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
         // Đánh dấu khoản vay là đang đấu giá
         loans[loanId].status = LoanStatus.AUCTION;
 
-        emit StartAuction(loanId, auctionIdCounter, startPrice, block.timestamp);
+        emit StartAuction(
+            loanId, 
+            auctionIdCounter, 
+            startPrice, 
+            auctions[auctionIdCounter].startTime,
+            auctions[auctionIdCounter].endTime,
+            block.timestamp
+        );
     }
 
     event Bid(
@@ -803,6 +822,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
         uint indexed auctionId,
         address winner,
         uint winningBid,
+        uint endTime,
         uint timestamp
     );
 
@@ -867,6 +887,7 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
             auctionId,
             auction.highestBidder,
             auction.highestBid,
+            auction.endTime,
             block.timestamp
         );
     }
