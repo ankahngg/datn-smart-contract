@@ -18,7 +18,7 @@ async function main() {
 
     const bank = await viem.getContractAt(
         "Bank2",
-        "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9"
+        "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0"
     );
     console.log("Connect to Bank:", bank.address);
 
@@ -37,7 +37,7 @@ async function main() {
         address: "0x5FbDB2315678afecb367f032d93F642f64180aa3",
         abi: bankNFT.abi,
         functionName: "setBank",
-        args: ["0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9"],
+        args: ["0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0"],
         account: walletClient.account,
     });
     const receipt = await publicClient.waitForTransactionReceipt({ hash: setBankInBankNFT });

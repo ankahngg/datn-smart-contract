@@ -101,13 +101,11 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
     uint public auctionIdCounter;
     mapping(uint => Auction) public auctions;
 
-    AggregatorV3Interface public priceFeed;
     BankNFT public bankNFT;
     IERC20 public usdcToken;
     address public owner;
 
     constructor(
-        address priceFeedAddress,
         address usdcAddress,
         address bankNFTAddress
     ) {
@@ -116,7 +114,6 @@ contract Bank2 is IERC721Receiver, ReentrancyGuard {
         // 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512 - address local hardhat
         // 0xB7DC5337595AB552519fCd65E97fA19DD30b4e41; Địa chỉ hợp đồng USDC trên mạng Sepolia
         usdcToken = IERC20(usdcAddress); // Địa chỉ hợp đồng USDC trên mạng chính Ethereum
-        priceFeed = AggregatorV3Interface(priceFeedAddress); // Chainlink ETH/USD Sepolia
         bankNFT = BankNFT(bankNFTAddress); // Địa chỉ hợp đồng BankNFT
     }
 

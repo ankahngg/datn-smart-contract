@@ -21,7 +21,7 @@ async function main() {
         address: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
         abi: mockNFT.abi,
         functionName: "mint",
-        args: ["0xdf3e18d64bc6a983f673ab319ccae4f1a57c7097"],
+        args: ["0xdf3e18d64bc6a983f673ab319ccae4f1a57c7097", "ipfs://example-metadata.json"],
         account: publicClient.account,
     });
 
@@ -39,7 +39,7 @@ async function main() {
         address: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
         abi: mockNFT.abi,
         functionName: "mint",
-        args: ["0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266"],
+        args: ["0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266", "ipfs://example-metadata2.json"],
         account: publicClient.account,
     });
 
